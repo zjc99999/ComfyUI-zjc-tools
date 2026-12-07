@@ -38,6 +38,17 @@ DEFAULT_MMPROJ = "mmproj-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp-BF16.gguf"
 MODEL_ALIAS = "yue2-composer"
 LOCK = threading.RLock()
 
+# GBNF grammar forcing the model to emit ONLY our two-field JSON object.
+# Reasoning/thinking models (Qwen3.x, DeepSeek-R1 distill, etc.) would otherwise
+# spend the whole max_tokens budget on a "thinking process" preamble and never
+# reach the JSON. Constraining generation makes the JSON the very first token,
+# in BOTH the llama-server mode and the in-process llama_cpp mode.
+JSON_GRAMMAR = r'''root ::= "{" ws "\"style\":" ws string ws "," ws "\"lyrics\":" ws string ws "}"
+string ::= "\"" char* "\""
+char ::= [^"\\] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
+hex ::= [0-9a-fA-F]
+ws ::= [ \t\r\n]*'''
+
 # Defaults shared by the LLAMA_PARAMS node and the composer node.
 DEFAULT_LLAMA_PARAMS: dict = {
     "ctx_size": 8192,
@@ -414,6 +425,14 @@ class LlamaServer:
                         max_tokens=int(payload.get("max_tokens", 2048)),
                         seed=int(payload.get("seed", 0)) % 0xFFFFFFFF,
                     )
+                    # Constrain output to our JSON object.  Reasoning models
+                    # would otherwise emit a "thinking process" first and run
+                    # out of tokens before producing any JSON at all.
+                    grammar = payload.get("grammar")
+                    if grammar:
+                        kwargs["grammar"] = grammar
+                    if payload.get("json_mode"):
+                        kwargs["response_format"] = {"type": "json_object"}
                     result = self.server.llama.create_chat_completion(messages, **kwargs)
                     content = result["choices"][0]["message"].get("content") or ""
                     self._send(200, {
@@ -506,6 +525,12 @@ class LlamaServer:
             "presence_penalty": float(presence_penalty),
             "repeat_penalty": float(repeat_penalty),
             "chat_template_kwargs": {"enable_thinking": False, "preserve_thinking": False},
+            # Force structured output so thinking/reasoning models cannot spend
+            # the entire token budget on a preamble (llama-server honours both
+            # fields; the python shim reads them above).
+            "grammar": JSON_GRAMMAR,
+            "json_mode": True,
+            "response_format": {"type": "json_object"},
         }
         response = self._request("POST", "/v1/chat/completions", payload)
         content = response["choices"][0]["message"].get("content") or ""

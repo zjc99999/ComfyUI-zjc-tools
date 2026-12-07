@@ -131,6 +131,13 @@ llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`feimao too
 
 校验失败以更高 temperature 重试；仍失败抛可读错误。**容错 JSON 解析**：uncensored / heretic 类模型偶尔输出真实换行、thinking 前言或中文引号，`extract_json` 已支持去代码围栏、剥前言、控制字符转义、字段兜底抓取。失败时错误信息带模型原始输出片段，日志打印完整原文（`[YuE2提示词] 模型原始输出`）。
 
+**思考型模型（Qwen3.x / DeepSeek-R1 等）的兼容**：这类模型默认会先输出一大段 `Here's a thinking process:` 推理，把 `max_tokens` 绝大部分甚至全部吃光，导致根本没生成 JSON（典型报错：`模型输出不是合法 JSON`，原始输出片段全是推理文字且中途截断）。节点已从三方面根治：
+1. **GBNF 语法约束**：请求里带一段 JSON grammar（`llama-server` 用 `grammar` 字段、进程内 python 模式用 `create_chat_completion(grammar=...)`），强制模型第一个 token 就是 `{`，先产出 `{"style":..., "lyrics":...}` 再无余力推理；同时带 `response_format={"type":"json_object"}`。
+2. **system prompt 明确禁止推理**：要求第一个字符是 `{`、最后一个是 `}`，不许输出思考/说明文字。
+3. **默认 `max_tokens` 提到 4096**（上限 16384），思考型模型更保险；旧工作流里设成 2048 也没问题，因为语法约束已保证 JSON 优先。
+
+`llama-server` 模式与进程内 `llama_cpp` 模式（8189 这种没装 qwen-h3-prompt 的实例）都走同一套约束，行为一致。
+
 ---
 
 ## 七、目录结构

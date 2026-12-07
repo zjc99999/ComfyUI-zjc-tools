@@ -33,7 +33,9 @@ def build_system_prompt(mode: str, language: str) -> str:
         lang_line = f"歌词语言固定为{language}，不要用另一种语言。"
     return (
         "你是一个 YuE2 音乐生成提示词合成器。严格按下面的制作类型模板输出，"
-        "只输出一个 JSON 对象，不要 Markdown 代码块，不要解释，不要多余文字。\n\n"
+        "只输出一个 JSON 对象，不要 Markdown 代码块，不要解释，不要多余文字。\n"
+        "不要输出任何思考过程、推理、分析或说明文字——你的第一个输出字符必须是 `{`，"
+        "最后一个输出字符必须是 `}`。\n\n"
         + instruction
         + "\n\n## 本次附加约束\n"
         + lang_line

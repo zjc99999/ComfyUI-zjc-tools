@@ -85,7 +85,8 @@ class YuE2PromptComposer:
                 ),
                 "max_tokens": (
                     "INT",
-                    {"default": 2048, "min": 256, "max": 8192, "step": 128, "advanced": True},
+                    {"default": 4096, "min": 256, "max": 16384, "step": 128, "advanced": True,
+                     "tooltip": "思考型模型(Qwen3.x/DeepSeek-R1 等)建议 4096+；节点已用 JSON 语法约束输出，2048 通常也够，但留大更保险。"},
                 ),
                 "temperature": (
                     "FLOAT",
