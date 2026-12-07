@@ -1,7 +1,5 @@
 {
-  "_说明": "llama 运行时高级配置。llama_server_path=自定义 llama-server.exe 路径（空=用 qwen-h3-prompt/进程内 python）；library_dirs=DLL 搜索目录。extra_args=server 模式的任意附加启动参数（会追加到命令行末尾，可覆盖前面的同项，如 ['--rope-scaling','linear','--rope-scale','2']）；llama_kwargs=python 模式传给 llama_cpp.Llama 的额外关键字参数（如 {'flash_attn': true, 'rope_scaling': {}}）。节点的常用参数优先级低于这里：配置文件里写了就用配置文件的。",
+  "_说明": "llama 运行时配置。llama_server_path=自定义 llama-server.exe 路径（空=用 qwen-h3-prompt/进程内 python）；library_dirs=DLL 搜索目录。llama 启动参数（ctx/threads/flash-attn/kv/parallel/fit/extra_args/llama_kwargs 等）已改到画布上的『YuE2 LLAMA参数』节点设置，这里只放运行时路径。改完重启 ComfyUI。",
   "llama_server_path": "",
-  "library_dirs": [],
-  "extra_args": [],
-  "llama_kwargs": {}
+  "library_dirs": []
 }

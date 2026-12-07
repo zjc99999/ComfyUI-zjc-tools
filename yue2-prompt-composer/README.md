@@ -47,7 +47,7 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 | vision_model | 参考图的 mmproj；不接图选 `none` |
 | 目标时长秒 | 目标秒数，20–900，默认 180 |
 | seed / max_tokens / temperature / n_gpu_layers / 重试次数 | 生成控制；`n_gpu_layers=-1` 全部进显存，显存紧张可调小 |
-| 上下文长度 / CPU线程数 / flash_attn / KV缓存量化 / 并行槽位 / fit显存限制MiB | **llama 启动参数**（见第四节）；常用项已做成节点输入，高级项走配置文件 |
+| llama参数（可选） | 连「YuE2 LLAMA参数」节点设置上下文/线程/显存等；不接则用全部默认值（见第四节） |
 | 参考图片（可选） | 一张图作氛围参考，需同时选 vision_model |
 | 自定义LLM路径 / 自定义视觉模型路径（可选，高级） | 直接填 GGUF 绝对路径，优先于下拉 |
 
@@ -80,25 +80,31 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 
 路径无效会报错并回退下一优先级。改配置后需重启 ComfyUI。
 
-### 启动参数（两级配置）
+### 启动参数 —— 「YuE2 LLAMA参数」节点
 
-**第一级 — 节点输入（常用项，无需改文件）**：`n_gpu_layers`、`上下文长度`（--ctx-size）、`CPU线程数`（--threads）、`flash_attn`（--flash-attn: auto/on/off）、`KV缓存量化`（--cache-type-k/v: q8_0/f16/bf16/...）、`并行槽位`（--parallel）、`fit显存限制MiB`（--fit-target，填 0 关闭 fit）。这些直接传到 llama-server 命令行 / llama_cpp.Llama。
+llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`feimao tools` 类），其输出连到主节点 **YuE2 提示词合成器** 的 `llama参数` 输入：
 
-**第二级 — 配置文件（任意参数，优先级更高）**：`llama_server_config.json` 的两个字段：
+- 常用项有默认值：`上下文长度`(--ctx-size, 8192)、`CPU线程数`(--threads, 0=自动)、`flash_attn`(auto/on/off)、`KV缓存量化`(--cache-type-k/v)、`并行槽位`(--parallel)、`fit显存限制MiB`(--fit-target, 0=关 fit)、`图片最小/最大token`(--image-min/max-tokens)。
+- **额外参数**文本框：两种写法——
+  - 每行一个参数，原样追加到 llama-server 命令行末尾（可覆盖上面的同项），例如：
+    ```
+    --rope-scaling linear
+    --rope-scale 2
+    ```
+  - JSON 形式（python 模式下覆盖 `llama_cpp.Llama` 构造参数），例如：
+    ```json
+    {"llama_kwargs": {"flash_attn": true, "n_batch": 512}}
+    ```
+- `n_gpu_layers` 仍留在主节点上（按显存情况调）。**不接「llama参数」节点时，主节点用全部默认值**，行为与早期版本一致。
+
+运行时 exe 路径配置仍在 `llama_server_config.json`（改完重启 ComfyUI）：
 
 ```json
 {
-  "llama_server_path": "",
-  "library_dirs": [],
-  "extra_args": ["--rope-scaling", "linear", "--rope-scale", "2"],
-  "llama_kwargs": {"flash_attn": true, "n_batch": 512}
+  "llama_server_path": "D:\\Ai\\llama\\llama-server.exe",
+  "library_dirs": []
 }
 ```
-
-- `extra_args`（server 模式）：数组元素**原样追加到命令行末尾**，可覆盖前面的同项；例如上面给 llama.cpp 设置 rope 缩放。
-- `llama_kwargs`（python 模式）：字典直接作为 `llama_cpp.Llama(**kwargs)` 的额外关键字参数；例如 `flash_attn`、`n_batch`、`rope_scaling`、`tensor_split` 等。`model_path/n_ctx/n_gpu_layers/mmproj_path` 由节点控制，不要在这里重复填。
-
-优先级规则：**配置文件 > 节点输入**。凡配置文件里显式写出的项，会覆盖节点界面的同项；配置里留空/默认则以节点输入为准。真正无对应节点的参数（如 rope 缩放）只能放配置文件。改完配置需重启 ComfyUI。
 
 ---
 
@@ -132,13 +138,13 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 ```
 yue2-prompt-composer/
 ├── __init__.py               ComfyUI 节点注册入口
-├── nodes.py                  节点定义（YuE2PromptComposer）
+├── nodes.py                  节点定义（YuE2PromptComposer + YuE2LlamaParams）
 ├── llama_runtime.py          llama.cpp / llama_cpp 运行时、模型注册表扫描、进程管理
 ├── composer.py               prompt 构造、JSON 解析、格式校验
 ├── README.md                 本文档
 ├── INSTALL.md                安装与更新说明
 ├── model_paths.json          额外 GGUF 目录/文件配置
-├── llama_server_config.json  自定义 llama-server.exe 配置
+├── llama_server_config.json  自定义 llama-server.exe 路径配置
 ├── .gitignore
 └── templates/                四种制作类型的 system prompt
     ├── 文生音乐.md

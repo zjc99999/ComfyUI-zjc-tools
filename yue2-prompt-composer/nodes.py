@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
+import shlex
 
 import numpy as np
 from PIL import Image
@@ -14,6 +16,7 @@ from .llama_runtime import (
     DEFAULT_MMPROJ,
     NO_VISION,
     model_options,
+    normalize_llama_params,
     release_resources,
     resolve_model,
 )
@@ -99,48 +102,16 @@ class YuE2PromptComposer:
                         "tooltip": "-1=全部层进显存；显存不足时改小（如 20）让部分层走 CPU。",
                     },
                 ),
-                "上下文长度": (
-                    "INT",
-                    {
-                        "default": 8192, "min": 512, "max": 131072, "step": 512,
-                        "advanced": True, "tooltip": "llama 的 --ctx-size。越大越吃显存，歌词一般 8192 够用。",
-                    },
-                ),
-                "CPU线程数": (
-                    "INT",
-                    {
-                        "default": 0, "min": 0, "max": 128, "step": 1,
-                        "advanced": True, "tooltip": "server 的 --threads / python 的 n_threads。0=自动。",
-                    },
-                ),
-                "flash_attn": (
-                    ["auto", "on", "off"],
-                    {"default": "auto", "advanced": True, "tooltip": "--flash-attn，Flash Attention 加速（需模型/后端支持）。"},
-                ),
-                "KV缓存量化": (
-                    ["q8_0", "f16", "bf16", "q4_0", "q8_1"],
-                    {"default": "q8_0", "advanced": True, "tooltip": "--cache-type-k / --cache-type-v。q8_0 省显存，f16 质量略好。"},
-                ),
-                "并行槽位": (
-                    "INT",
-                    {
-                        "default": 1, "min": 1, "max": 8, "step": 1,
-                        "advanced": True, "tooltip": "--parallel。本节点单路生成，保持 1 即可。",
-                    },
-                ),
-                "fit显存限制MiB": (
-                    "INT",
-                    {
-                        "default": 1536, "min": 0, "max": 16384, "step": 256,
-                        "advanced": True, "tooltip": "--fit-target。llama-server 自动适配显存的目标占用(MiB)；0=关闭 fit。",
-                    },
-                ),
                 "重试次数": (
                     "INT",
                     {"default": 1, "min": 0, "max": 3, "step": 1, "advanced": True},
                 ),
             },
             "optional": {
+                "llama参数": (
+                    "LLAMA_PARAMS",
+                    {"tooltip": "可选。连『YuE2 LLAMA参数』节点设置上下文/线程/显存等；不接则用全部默认值。"},
+                ),
                 "参考图片": (
                     "IMAGE",
                     {"tooltip": "可选。接一张图作为风格/氛围参考；需指定 vision_model。"},
@@ -192,13 +163,8 @@ class YuE2PromptComposer:
         max_tokens,
         temperature,
         n_gpu_layers,
-        上下文长度,
-        CPU线程数,
-        flash_attn,
-        KV缓存量化,
-        并行槽位,
-        fit显存限制MiB,
         重试次数,
+        llama参数=None,
         参考图片=None,
         自定义LLM路径="",
         自定义视觉模型路径="",
@@ -216,6 +182,9 @@ class YuE2PromptComposer:
         has_image = 参考图片 is not None
         if has_image and projector_path is None:
             raise ValueError("接了参考图片，但没有选择/填写视觉模型(mmproj)")
+
+        # Build launch-parameter dict from the LLAMA_PARAMS node (or defaults).
+        llama_params = normalize_llama_params(llama参数)
 
         system_prompt = composer.build_system_prompt(制作类型, 歌词语言)
         user_prompt = composer.build_user_prompt(idea, 制作类型, int(目标时长秒))
@@ -238,10 +207,7 @@ class YuE2PromptComposer:
         last_error: Exception | None = None
         last_raw = ""
         try:
-            server = self._acquire(
-                model_path, projector_path, n_gpu_layers, 上下文长度, CPU线程数,
-                flash_attn, KV缓存量化, 并行槽位, fit显存限制MiB,
-            )
+            server = self._acquire(model_path, projector_path, n_gpu_layers, llama_params)
             for attempt in range(int(重试次数) + 1):
                 temp = temperature if attempt == 0 else min(1.0, temperature + 0.15)
                 try:
@@ -267,24 +233,129 @@ class YuE2PromptComposer:
             release_resources()
 
     @staticmethod
-    def _acquire(model_path, projector_path, n_gpu_layers, ctx_size, n_threads,
-                 flash_attn, cache_type, parallel, fit_target_mib):
+    def _acquire(model_path, projector_path, n_gpu_layers, llama_params):
         from .llama_runtime import MANAGER
 
         return MANAGER.acquire(
             model=model_path,
             mmproj=projector_path,
-            ctx_size=int(ctx_size),
             n_gpu_layers=int(n_gpu_layers),
-            fit=int(fit_target_mib) > 0,
-            fit_target_mib=int(fit_target_mib),
-            n_threads=int(n_threads),
-            flash_attn=str(flash_attn),
-            cache_type_k=str(cache_type),
-            cache_type_v=str(cache_type),
-            parallel=int(parallel),
+            params=llama_params,
         )
 
 
-NODE_CLASS_MAPPINGS = {"YuE2PromptComposer": YuE2PromptComposer}
-NODE_DISPLAY_NAME_MAPPINGS = {"YuE2PromptComposer": "YuE2 提示词合成器"}
+class YuE2LlamaParams:
+    """Common llama launch parameters with defaults, plus a text box for extras."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "上下文长度": (
+                    "INT",
+                    {
+                        "default": 8192, "min": 512, "max": 131072, "step": 512,
+                        "tooltip": "llama 的 --ctx-size。越大越吃显存，歌词一般 8192 够用。",
+                    },
+                ),
+                "CPU线程数": (
+                    "INT",
+                    {"default": 0, "min": 0, "max": 128, "step": 1,
+                     "tooltip": "server 的 --threads / python 的 n_threads。0=自动。"},
+                ),
+                "flash_attn": (
+                    ["auto", "on", "off"],
+                    {"default": "auto", "tooltip": "--flash-attn，Flash Attention 加速（需模型/后端支持）。"},
+                ),
+                "KV缓存量化": (
+                    ["q8_0", "f16", "bf16", "q4_0", "q8_1"],
+                    {"default": "q8_0", "tooltip": "--cache-type-k / --cache-type-v。q8_0 省显存，f16 质量略好。"},
+                ),
+                "并行槽位": (
+                    "INT",
+                    {"default": 1, "min": 1, "max": 8, "step": 1,
+                     "tooltip": "--parallel。本节点单路生成，保持 1 即可。"},
+                ),
+                "fit显存限制MiB": (
+                    "INT",
+                    {"default": 1536, "min": 0, "max": 16384, "step": 256,
+                     "tooltip": "--fit-target。llama-server 自动适配显存的目标占用(MiB)；0=关闭 fit。"},
+                ),
+                "图片最小token": (
+                    "INT",
+                    {"default": 1024, "min": 64, "max": 8192, "step": 64,
+                     "tooltip": "--image-min-tokens（接参考图时用）。"},
+                ),
+                "图片最大token": (
+                    "INT",
+                    {"default": 1024, "min": 64, "max": 8192, "step": 64,
+                     "tooltip": "--image-max-tokens（接参考图时用）。"},
+                ),
+                "额外参数": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": "",
+                        "tooltip": (
+                            "每行一个参数，原样追加到 llama-server 命令行（可覆盖上面的选项），"
+                            "例如：--rope-scaling linear\\n--rope-scale 2。"
+                            "python 模式下如需覆盖 Llama 构造参数，填 JSON：{\"llama_kwargs\": {\"flash_attn\": true}}。"
+                        ),
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("LLAMA_PARAMS",)
+    RETURN_NAMES = ("llama参数",)
+    FUNCTION = "build"
+    CATEGORY = "feimao tools"
+    DESCRIPTION = (
+        "YuE2 提示词合成器的 llama 启动参数：常用项有默认值，额外参数在文本框里输入。"
+        "输出连到 YuE2 提示词合成器的『llama参数』输入；不接该节点则合成器用全部默认值。"
+    )
+
+    def build(self, 上下文长度, CPU线程数, flash_attn, KV缓存量化, 并行槽位,
+              fit显存限制MiB, 图片最小token, 图片最大token, 额外参数=""):
+        extra_args: list[str] = []
+        llama_kwargs: dict = {}
+        text = str(额外参数 or "").strip()
+        if text:
+            stripped = text.lstrip()
+            if stripped.startswith("{"):
+                # JSON form: allows llama_kwargs / extra_args override.
+                try:
+                    obj = json.loads(stripped)
+                    if isinstance(obj, dict):
+                        llama_kwargs = dict(obj.get("llama_kwargs") or {})
+                        extra_args = [str(a) for a in (obj.get("extra_args") or [])]
+                    else:
+                        raise ValueError("JSON 顶层必须是对象")
+                except Exception as exc:  # noqa: BLE001
+                    raise ValueError(f"额外参数不是合法 JSON 对象：{exc}") from exc
+            else:
+                # One argument per line (shell-like split on whitespace).
+                extra_args = shlex.split(text)
+        params = {
+            "ctx_size": int(上下文长度),
+            "n_threads": int(CPU线程数),
+            "flash_attn": str(flash_attn),
+            "cache_type": str(KV缓存量化),
+            "parallel": int(并行槽位),
+            "fit_target_mib": int(fit显存限制MiB),
+            "image_min_tokens": int(图片最小token),
+            "image_max_tokens": int(图片最大token),
+            "extra_args": extra_args,
+            "llama_kwargs": llama_kwargs,
+        }
+        return (params,)
+
+
+NODE_CLASS_MAPPINGS = {
+    "YuE2PromptComposer": YuE2PromptComposer,
+    "YuE2LlamaParams": YuE2LlamaParams,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "YuE2PromptComposer": "YuE2 提示词合成器",
+    "YuE2LlamaParams": "YuE2 LLAMA参数",
+}

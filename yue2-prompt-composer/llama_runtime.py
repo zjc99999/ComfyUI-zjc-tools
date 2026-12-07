@@ -38,6 +38,34 @@ DEFAULT_MMPROJ = "mmproj-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp-BF16.gguf"
 MODEL_ALIAS = "yue2-composer"
 LOCK = threading.RLock()
 
+# Defaults shared by the LLAMA_PARAMS node and the composer node.
+DEFAULT_LLAMA_PARAMS: dict = {
+    "ctx_size": 8192,
+    "n_threads": 0,
+    "flash_attn": "auto",
+    "cache_type": "q8_0",
+    "parallel": 1,
+    "fit_target_mib": 1536,
+    "image_min_tokens": 1024,
+    "image_max_tokens": 1024,
+    "extra_args": [],
+    "llama_kwargs": {},
+}
+
+
+def normalize_llama_params(params: dict | None) -> dict:
+    """Fill missing keys with defaults and coerce types (used by the composer)."""
+    out = dict(DEFAULT_LLAMA_PARAMS)
+    if isinstance(params, dict):
+        for key, value in params.items():
+            if key in out and value is not None:
+                out[key] = value
+    for key in ("ctx_size", "n_threads", "parallel", "fit_target_mib", "image_min_tokens", "image_max_tokens"):
+        out[key] = int(out[key])
+    out["extra_args"] = [str(a) for a in (out["extra_args"] or [])]
+    out["llama_kwargs"] = dict(out["llama_kwargs"] or {})
+    return out
+
 
 def _read_config(path: Path) -> dict:
     if not path.is_file():
@@ -202,11 +230,12 @@ def resolve_model(name: str) -> Path:
 class LlamaServer:
     model: Path
     mmproj: Path | None
-    ctx_size: int = 8192
     n_gpu_layers: int = -1
+    temperature: float = 0.35
+    params: dict | None = None
+    ctx_size: int = 8192
     fit: bool = True
     fit_target_mib: int = 1536
-    temperature: float = 0.35
     n_threads: int = 0
     flash_attn: str = "auto"
     cache_type_k: str = "q8_0"
@@ -216,13 +245,23 @@ class LlamaServer:
     image_max_tokens: int = 1024
 
     def __post_init__(self) -> None:
-        # Config-file overrides (advanced). ``extra_args`` are appended verbatim
-        # to the llama-server command line; ``llama_kwargs`` are passed to
-        # llama_cpp.Llama in python mode. These are applied AFTER node inputs so
-        # the config file always wins.
-        cfg = _read_config(EXE_CONFIG)
-        self.extra_args: list[str] = [str(a) for a in (cfg.get("extra_args") or [])]
-        self.llama_kwargs: dict = dict(cfg.get("llama_kwargs") or {})
+        # Launch parameters are supplied by the LLAMA_PARAMS node (or defaults).
+        # ``extra_args`` are appended verbatim to the llama-server command line;
+        # ``llama_kwargs`` are passed to llama_cpp.Llama in python mode.
+        p = normalize_llama_params(self.params)
+        self.params = p
+        self.ctx_size = p["ctx_size"]
+        self.n_threads = p["n_threads"]
+        self.flash_attn = str(p["flash_attn"])
+        self.cache_type_k = str(p["cache_type"])
+        self.cache_type_v = str(p["cache_type"])
+        self.parallel = p["parallel"]
+        self.fit_target_mib = p["fit_target_mib"]
+        self.fit = p["fit_target_mib"] > 0
+        self.image_min_tokens = p["image_min_tokens"]
+        self.image_max_tokens = p["image_max_tokens"]
+        self.extra_args: list[str] = p["extra_args"]
+        self.llama_kwargs: dict = p["llama_kwargs"]
         try:
             self.executable, self.library_dirs = _runtime_spec()
             self.mode = "server"
