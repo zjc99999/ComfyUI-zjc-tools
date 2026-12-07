@@ -47,6 +47,7 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 | vision_model | 参考图的 mmproj；不接图选 `none` |
 | 目标时长秒 | 目标秒数，20–900，默认 180 |
 | seed / max_tokens / temperature / n_gpu_layers / 重试次数 | 生成控制；`n_gpu_layers=-1` 全部进显存，显存紧张可调小 |
+| 上下文长度 / CPU线程数 / flash_attn / KV缓存量化 / 并行槽位 / fit显存限制MiB | **llama 启动参数**（见第四节）；常用项已做成节点输入，高级项走配置文件 |
 | 参考图片（可选） | 一张图作氛围参考，需同时选 vision_model |
 | 自定义LLM路径 / 自定义视觉模型路径（可选，高级） | 直接填 GGUF 绝对路径，优先于下拉 |
 
@@ -62,7 +63,9 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 
 ---
 
-## 四、运行时（三选一，自动按优先级）
+## 四、运行时与启动参数
+
+### 运行时（三选一，自动按优先级）
 
 1. **自定义 llama-server.exe**：在 `llama_server_config.json` 填 `llama_server_path`（绝对路径或相对插件目录），`library_dirs` 可补 DLL 搜索目录。
    ```json
@@ -76,6 +79,26 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 3. **进程内 llama_cpp**：若当前 ComfyUI Python 环境装了 `llama-cpp-python`（如 `llama_cpp_python 0.4.10+cu126`），用 `llama_cpp.Llama` 加载模型，并由轻量 stdlib HTTP shim 提供 `/health` 与 `/v1/chat/completions`。此时 `fit` 不适用，显存切分由 `n_gpu_layers` 控制。
 
 路径无效会报错并回退下一优先级。改配置后需重启 ComfyUI。
+
+### 启动参数（两级配置）
+
+**第一级 — 节点输入（常用项，无需改文件）**：`n_gpu_layers`、`上下文长度`（--ctx-size）、`CPU线程数`（--threads）、`flash_attn`（--flash-attn: auto/on/off）、`KV缓存量化`（--cache-type-k/v: q8_0/f16/bf16/...）、`并行槽位`（--parallel）、`fit显存限制MiB`（--fit-target，填 0 关闭 fit）。这些直接传到 llama-server 命令行 / llama_cpp.Llama。
+
+**第二级 — 配置文件（任意参数，优先级更高）**：`llama_server_config.json` 的两个字段：
+
+```json
+{
+  "llama_server_path": "",
+  "library_dirs": [],
+  "extra_args": ["--rope-scaling", "linear", "--rope-scale", "2"],
+  "llama_kwargs": {"flash_attn": true, "n_batch": 512}
+}
+```
+
+- `extra_args`（server 模式）：数组元素**原样追加到命令行末尾**，可覆盖前面的同项；例如上面给 llama.cpp 设置 rope 缩放。
+- `llama_kwargs`（python 模式）：字典直接作为 `llama_cpp.Llama(**kwargs)` 的额外关键字参数；例如 `flash_attn`、`n_batch`、`rope_scaling`、`tensor_split` 等。`model_path/n_ctx/n_gpu_layers/mmproj_path` 由节点控制，不要在这里重复填。
+
+优先级规则：**配置文件 > 节点输入**。凡配置文件里显式写出的项，会覆盖节点界面的同项；配置里留空/默认则以节点输入为准。真正无对应节点的参数（如 rope 缩放）只能放配置文件。改完配置需重启 ComfyUI。
 
 ---
 

@@ -207,8 +207,22 @@ class LlamaServer:
     fit: bool = True
     fit_target_mib: int = 1536
     temperature: float = 0.35
+    n_threads: int = 0
+    flash_attn: str = "auto"
+    cache_type_k: str = "q8_0"
+    cache_type_v: str = "q8_0"
+    parallel: int = 1
+    image_min_tokens: int = 1024
+    image_max_tokens: int = 1024
 
     def __post_init__(self) -> None:
+        # Config-file overrides (advanced). ``extra_args`` are appended verbatim
+        # to the llama-server command line; ``llama_kwargs`` are passed to
+        # llama_cpp.Llama in python mode. These are applied AFTER node inputs so
+        # the config file always wins.
+        cfg = _read_config(EXE_CONFIG)
+        self.extra_args: list[str] = [str(a) for a in (cfg.get("extra_args") or [])]
+        self.llama_kwargs: dict = dict(cfg.get("llama_kwargs") or {})
         try:
             self.executable, self.library_dirs = _runtime_spec()
             self.mode = "server"
@@ -266,22 +280,26 @@ class LlamaServer:
             "--host", "127.0.0.1",
             "--port", str(self.port),
             "--ctx-size", str(int(self.ctx_size)),
-            "--parallel", "1",
+            "--parallel", str(int(self.parallel)),
             "--n-gpu-layers", str(int(self.n_gpu_layers)),
-            "--flash-attn", "auto",
-            "--cache-type-k", "q8_0",
-            "--cache-type-v", "q8_0",
+            "--flash-attn", str(self.flash_attn),
+            "--cache-type-k", str(self.cache_type_k),
+            "--cache-type-v", str(self.cache_type_v),
             "--jinja",
             "--no-webui",
         ]
+        if int(self.n_threads) > 0:
+            args.extend(["--threads", str(int(self.n_threads))])
         if self.fit:
             args.extend(["--fit", "on", "--fit-target", str(int(self.fit_target_mib))])
         if self.mmproj is not None:
             args.extend([
                 "--mmproj", str(self.mmproj),
-                "--image-min-tokens", "1024",
-                "--image-max-tokens", "1024",
+                "--image-min-tokens", str(int(self.image_min_tokens)),
+                "--image-max-tokens", str(int(self.image_max_tokens)),
             ])
+        # User-supplied extra args go last so they can override earlier flags.
+        args.extend(self.extra_args)
         return args
 
     def start(self, timeout: float = 180.0) -> None:
@@ -373,6 +391,12 @@ class LlamaServer:
             n_gpu_layers=int(self.n_gpu_layers),
             verbose=False,
         )
+        if int(self.n_threads) > 0:
+            kwargs["n_threads"] = int(self.n_threads)
+        # Python mode has no direct equivalents of --flash-attn / --cache-type-k/v;
+        # use llama_kwargs in llama_server_config.json to set e.g.
+        # {"flash_attn": True, "cache_type_k": "q8_0", "rope_scaling": ...}.
+        kwargs.update(self.llama_kwargs)
         if self.mmproj is not None:
             kwargs["mmproj_path"] = str(self.mmproj)
         # fit/fit_target_mib are llama-server options with no direct Llama
@@ -458,6 +482,10 @@ class ServerManager:
         server = LlamaServer(**kwargs)
         key = (str(server.model), str(server.mmproj), server.ctx_size,
                server.n_gpu_layers, server.fit, server.fit_target_mib,
+               server.n_threads, server.flash_attn, server.cache_type_k,
+               server.cache_type_v, server.parallel, server.image_min_tokens,
+               server.image_max_tokens, tuple(server.extra_args),
+               tuple(sorted(server.llama_kwargs.items())),
                str(server.executable), server.mode)
         with LOCK:
             if self._server is not None and self._key == key and self._server.is_running:

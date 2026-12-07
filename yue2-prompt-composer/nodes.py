@@ -99,6 +99,42 @@ class YuE2PromptComposer:
                         "tooltip": "-1=全部层进显存；显存不足时改小（如 20）让部分层走 CPU。",
                     },
                 ),
+                "上下文长度": (
+                    "INT",
+                    {
+                        "default": 8192, "min": 512, "max": 131072, "step": 512,
+                        "advanced": True, "tooltip": "llama 的 --ctx-size。越大越吃显存，歌词一般 8192 够用。",
+                    },
+                ),
+                "CPU线程数": (
+                    "INT",
+                    {
+                        "default": 0, "min": 0, "max": 128, "step": 1,
+                        "advanced": True, "tooltip": "server 的 --threads / python 的 n_threads。0=自动。",
+                    },
+                ),
+                "flash_attn": (
+                    ["auto", "on", "off"],
+                    {"default": "auto", "advanced": True, "tooltip": "--flash-attn，Flash Attention 加速（需模型/后端支持）。"},
+                ),
+                "KV缓存量化": (
+                    ["q8_0", "f16", "bf16", "q4_0", "q8_1"],
+                    {"default": "q8_0", "advanced": True, "tooltip": "--cache-type-k / --cache-type-v。q8_0 省显存，f16 质量略好。"},
+                ),
+                "并行槽位": (
+                    "INT",
+                    {
+                        "default": 1, "min": 1, "max": 8, "step": 1,
+                        "advanced": True, "tooltip": "--parallel。本节点单路生成，保持 1 即可。",
+                    },
+                ),
+                "fit显存限制MiB": (
+                    "INT",
+                    {
+                        "default": 1536, "min": 0, "max": 16384, "step": 256,
+                        "advanced": True, "tooltip": "--fit-target。llama-server 自动适配显存的目标占用(MiB)；0=关闭 fit。",
+                    },
+                ),
                 "重试次数": (
                     "INT",
                     {"default": 1, "min": 0, "max": 3, "step": 1, "advanced": True},
@@ -156,6 +192,12 @@ class YuE2PromptComposer:
         max_tokens,
         temperature,
         n_gpu_layers,
+        上下文长度,
+        CPU线程数,
+        flash_attn,
+        KV缓存量化,
+        并行槽位,
+        fit显存限制MiB,
         重试次数,
         参考图片=None,
         自定义LLM路径="",
@@ -196,7 +238,10 @@ class YuE2PromptComposer:
         last_error: Exception | None = None
         last_raw = ""
         try:
-            server = self._acquire(model_path, projector_path, n_gpu_layers)
+            server = self._acquire(
+                model_path, projector_path, n_gpu_layers, 上下文长度, CPU线程数,
+                flash_attn, KV缓存量化, 并行槽位, fit显存限制MiB,
+            )
             for attempt in range(int(重试次数) + 1):
                 temp = temperature if attempt == 0 else min(1.0, temperature + 0.15)
                 try:
@@ -222,16 +267,22 @@ class YuE2PromptComposer:
             release_resources()
 
     @staticmethod
-    def _acquire(model_path, projector_path, n_gpu_layers):
+    def _acquire(model_path, projector_path, n_gpu_layers, ctx_size, n_threads,
+                 flash_attn, cache_type, parallel, fit_target_mib):
         from .llama_runtime import MANAGER
 
         return MANAGER.acquire(
             model=model_path,
             mmproj=projector_path,
-            ctx_size=8192,
+            ctx_size=int(ctx_size),
             n_gpu_layers=int(n_gpu_layers),
-            fit=True,
-            fit_target_mib=1536,
+            fit=int(fit_target_mib) > 0,
+            fit_target_mib=int(fit_target_mib),
+            n_threads=int(n_threads),
+            flash_attn=str(flash_attn),
+            cache_type_k=str(cache_type),
+            cache_type_v=str(cache_type),
+            parallel=int(parallel),
         )
 
 

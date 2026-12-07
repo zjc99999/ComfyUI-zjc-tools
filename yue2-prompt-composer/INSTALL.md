@@ -16,7 +16,7 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 ## 配置
 
 - `model_paths.json`：登记额外的 GGUF 模型目录 / 绝对路径（可选）。
-- `llama_server_config.json`：自定义 `llama-server.exe` 路径（可选，见 README「依赖」）。
+- `llama_server_config.json`：自定义 `llama-server.exe` 路径 + llama 高级启动参数（`extra_args` / `llama_kwargs`）；常用启动参数已做成节点输入，见 README「启动参数」。
 - `templates/*.md`：每种制作类型的 system prompt，改风格写法无需动代码。
 
 ## 运行时优先级
