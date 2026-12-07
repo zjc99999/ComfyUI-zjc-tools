@@ -1,0 +1,10 @@
+﻿{
+    "_说明":  "在这里登记额外的 GGUF 模型。model_folders 里的目录会被扫描，目录下的 .gguf 出现在节点下拉里；model_files 里可直接写单个模型的绝对路径。也支持在节点的『自定义模型路径』输入框里直接填绝对路径（优先于下拉）。",
+    "model_folders":  [
+                          "D:\\Ai\\ComfyUI_windows_portable\\ComfyUI\\models\\LLM\\Qwen3.8",
+                          "D:\\AIStore\\ComfyModels\\LLM"
+                      ],
+    "model_files":  [
+
+                    ]
+}
