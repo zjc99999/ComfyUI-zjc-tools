@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import io
 import json
 import logging
@@ -12,6 +13,7 @@ from PIL import Image
 
 from . import composer
 from .llama_runtime import (
+    ACE_MODEL_ALIAS,
     DEFAULT_LLM,
     DEFAULT_MMPROJ,
     NO_VISION,
@@ -22,6 +24,7 @@ from .llama_runtime import (
 )
 
 LOGGER = logging.getLogger("ComfyUI.YuE2PromptComposer")
+ACE_LOGGER = logging.getLogger("ComfyUI.AceMusicPromptComposer")
 
 
 def _image_to_data_url(image, max_edge: int = 1024) -> str:
@@ -234,15 +237,155 @@ class YuE2PromptComposer:
             release_resources()
 
     @staticmethod
-    def _acquire(model_path, projector_path, n_gpu_layers, llama_params):
+    def _acquire(model_path, projector_path, n_gpu_layers, llama_params, alias=None):
         from .llama_runtime import MANAGER
 
-        return MANAGER.acquire(
-            model=model_path,
-            mmproj=projector_path,
-            n_gpu_layers=int(n_gpu_layers),
-            params=llama_params,
+        kwargs = {
+            "model": model_path,
+            "mmproj": projector_path,
+            "n_gpu_layers": int(n_gpu_layers),
+            "params": llama_params,
+        }
+        if alias is not None:
+            kwargs["alias"] = alias
+        return MANAGER.acquire(**kwargs)
+
+
+class AceMusicPromptComposer:
+    """从总体思路生成 ACE Music V1 Flash 的 Caption + Lyrics + 时长。"""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        # Start from the YuE2 schema so all shared LLM controls stay in sync.
+        schema = copy.deepcopy(YuE2PromptComposer.INPUT_TYPES())
+        required = schema["required"]
+        required["总体思路"] = (
+            "STRING",
+            {
+                "multiline": True,
+                "default": "",
+                "tooltip": "用一两句话描述歌曲：主题、情绪、风格、场景、演唱语言等。",
+            },
         )
+        required["制作类型"] = (
+            composer.ACE_VALID_TYPES,
+            {
+                "default": "歌曲创作",
+                "tooltip": "ACE 基础生成支持的类型：歌曲创作/纯音乐/翻唱。翻唱只生成风格与对齐歌词，abc/plan 由外部转谱节点提供。",
+            },
+        )
+        required["歌词语言"] = (
+            composer.ACE_VALID_LANGUAGES,
+            {
+                "default": "跟随思路",
+                "tooltip": "ACE 没有独立语言输入：选择后会把语言写进 Caption，并约束 Lyrics；跟随思路则按总体思路决定。",
+            },
+        )
+        required["目标时长秒"] = (
+            "INT",
+            {"default": 180, "min": 10, "max": 600, "step": 10,
+             "tooltip": "ACE 的最大时长为 600 秒；不要直接设成 600，模型可能停不下来。"},
+        )
+        schema["optional"]["llama参数"] = (
+            "LLAMA_PARAMS",
+            {"tooltip": "可选。连『ACE LLAMA参数』或『YuE2 LLAMA参数』节点设置上下文/线程/显存；不接则用全部默认值。"},
+        )
+        return schema
+
+    RETURN_TYPES = ("STRING", "STRING", "FLOAT")
+    RETURN_NAMES = ("Caption", "Lyrics", "时长")
+    FUNCTION = "compose"
+    CATEGORY = "feimao tools"
+    DESCRIPTION = (
+        "输入歌曲总体思路，用本地 GGUF 大模型按 ACE Music V1 Flash 的格式生成 "
+        "Caption（描述声音，非空）、Lyrics（结构标签独占行）与时长（秒, FLOAT）。"
+        "前两路直接连 ACE 基础生成工作流的 Caption/Lyrics 输入，第三路连 Maximum duration。"
+        "不输出 plan/abc：基础生成节点会自行生成曲谱；翻唱场景请用外部转谱节点。"
+        "出完立刻卸载 LLM 释放显存。"
+    )
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def compose(
+        self,
+        总体思路,
+        制作类型,
+        歌词语言,
+        llm_model,
+        vision_model,
+        目标时长秒,
+        seed,
+        max_tokens,
+        temperature,
+        n_gpu_layers,
+        重试次数,
+        llama参数=None,
+        参考图片=None,
+        自定义LLM路径="",
+        自定义视觉模型路径="",
+    ):
+        idea = str(总体思路 or "").strip()
+        if not idea:
+            raise ValueError("请先写总体思路")
+
+        model_path = resolve_model(str(自定义LLM路径).strip() or llm_model)
+        if vision_model == NO_VISION and not str(自定义视觉模型路径).strip():
+            projector_path = None
+        else:
+            projector_path = resolve_model(str(自定义视觉模型路径).strip() or vision_model)
+        has_image = 参考图片 is not None
+        if has_image and projector_path is None:
+            raise ValueError("接了参考图片，但没有选择/填写视觉模型(mmproj)")
+
+        llama_params = normalize_llama_params(llama参数)
+        system_prompt = composer.ace_build_system_prompt(制作类型, 歌词语言)
+        user_prompt = composer.ace_build_user_prompt(idea, 制作类型, int(目标时长秒))
+
+        messages: list[dict] = [{"role": "system", "content": system_prompt}]
+        user_content = [{"type": "text", "text": user_prompt}]
+        if has_image:
+            user_content.append(
+                {
+                    "type": "text",
+                    "text": "<Picture 1>：这张图的氛围/色彩/场景可作为 Caption 与歌词的创意参考。",
+                }
+            )
+            user_content.append(
+                {"type": "image_url", "image_url": {"url": _image_to_data_url(参考图片), "detail": "auto"}}
+            )
+        messages.append({"role": "user", "content": user_content})
+
+        server = None
+        last_error: Exception | None = None
+        last_raw = ""
+        try:
+            server = YuE2PromptComposer._acquire(
+                model_path, projector_path, n_gpu_layers, llama_params, ACE_MODEL_ALIAS
+            )
+            for attempt in range(int(重试次数) + 1):
+                temp = temperature if attempt == 0 else min(1.0, temperature + 0.15)
+                try:
+                    text, _usage = server.chat(
+                        messages,
+                        seed=int(seed) + attempt,
+                        max_tokens=int(max_tokens),
+                        temperature=temp,
+                    )
+                    last_raw = text
+                    ACE_LOGGER.info("[ACE提示词] 模型原始输出(第%d次):\n%s", attempt + 1, text[:2000])
+                    caption, lyrics = composer.ace_parse_and_validate(text, 制作类型)
+                    return (caption, lyrics, float(目标时长秒))
+                except Exception as exc:  # noqa: BLE001 - retry on any parse/validate error
+                    last_error = exc
+            snippet = last_raw[:500].replace("\n", "\\n") if last_raw else "<空>"
+            raise RuntimeError(
+                f"生成 Caption/Lyrics 失败（重试 {重试次数} 次后）：{last_error}。"
+                f"模型原始输出片段：{snippet}"
+            )
+        finally:
+            release_resources()
 
 
 class YuE2LlamaParams:
@@ -352,11 +495,24 @@ class YuE2LlamaParams:
         return (params,)
 
 
+class AceLlamaParams(YuE2LlamaParams):
+    """ACE 提示词合成器使用的 llama 启动参数（字段与 YuE2 版完全一致）。"""
+
+    DESCRIPTION = (
+        "ACE 提示词合成器的 llama 启动参数：常用项有默认值，额外参数在文本框里输入。"
+        "输出连到 ACE 提示词合成器的『llama参数』输入；不接该节点则合成器用全部默认值。"
+    )
+
+
 NODE_CLASS_MAPPINGS = {
     "YuE2PromptComposer": YuE2PromptComposer,
     "YuE2LlamaParams": YuE2LlamaParams,
+    "AceMusicPromptComposer": AceMusicPromptComposer,
+    "AceLlamaParams": AceLlamaParams,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "YuE2PromptComposer": "YuE2 提示词合成器",
     "YuE2LlamaParams": "YuE2 LLAMA参数",
+    "AceMusicPromptComposer": "ACE 提示词合成器",
+    "AceLlamaParams": "ACE LLAMA参数",
 }

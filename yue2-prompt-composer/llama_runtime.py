@@ -1,9 +1,9 @@
-"""Local llama.cpp runtime for the YuE2 prompt composer.
+"""Local llama.cpp runtime for the YuE2 / ACE prompt composers.
 
 Reuses the already-installed llama-server.exe and GGUF files from the
 qwen-h3-prompt custom node, but keeps its own process handle so the model can
-be released immediately after the style/lyrics are produced (VRAM on the
-RTX 3060 12GB must be free before YuE2 starts).
+be released immediately after the style/lyrics or ACE Caption/Lyrics are
+produced (VRAM on the RTX 3060 12GB must be free before YuE2 / ACE starts).
 """
 from __future__ import annotations
 
@@ -36,18 +36,32 @@ NO_VISION = "none"
 DEFAULT_LLM = "Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"
 DEFAULT_MMPROJ = "mmproj-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp-BF16.gguf"
 MODEL_ALIAS = "yue2-composer"
+ACE_MODEL_ALIAS = "ace-composer"
 LOCK = threading.RLock()
 
-# GBNF grammar forcing the model to emit ONLY our two-field JSON object.
+# GBNF grammars forcing the model to emit ONLY our two-field JSON object.
 # Reasoning/thinking models (Qwen3.x, DeepSeek-R1 distill, etc.) would otherwise
 # spend the whole max_tokens budget on a "thinking process" preamble and never
 # reach the JSON. Constraining generation makes the JSON the very first token,
 # in BOTH the llama-server mode and the in-process llama_cpp mode.
-JSON_GRAMMAR = r'''root ::= "{" ws "\"style\":" ws string ws "," ws "\"lyrics\":" ws string ws "}"
+# YuE2 uses lower-case style/lyrics; ACE Music V1 Flash uses Caption/Lyrics.
+JSON_GRAMMAR_YUE2 = r'''root ::= "{" ws "\"style\":" ws string ws "," ws "\"lyrics\":" ws string ws "}"
 string ::= "\"" char* "\""
 char ::= [^"\\] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
 hex ::= [0-9a-fA-F]
 ws ::= [ \t\r\n]*'''
+JSON_GRAMMAR_ACE = r'''root ::= "{" ws "\"Caption\":" ws string ws "," ws "\"Lyrics\":" ws string ws "}"
+string ::= "\"" char* "\""
+char ::= [^"\\] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
+hex ::= [0-9a-fA-F]
+ws ::= [ \t\r\n]*'''
+# Backwards compatible name used by the original YuE2 node.
+JSON_GRAMMAR = JSON_GRAMMAR_YUE2
+
+
+def grammar_for_alias(alias: str) -> str:
+    """Pick the output grammar for a model alias."""
+    return JSON_GRAMMAR_ACE if alias == ACE_MODEL_ALIAS else JSON_GRAMMAR_YUE2
 
 # Defaults shared by the LLAMA_PARAMS node and the composer node.
 DEFAULT_LLAMA_PARAMS: dict = {
@@ -241,6 +255,7 @@ def resolve_model(name: str) -> Path:
 class LlamaServer:
     model: Path
     mmproj: Path | None
+    alias: str = MODEL_ALIAS
     n_gpu_layers: int = -1
     temperature: float = 0.35
     params: dict | None = None
@@ -259,6 +274,8 @@ class LlamaServer:
         # Launch parameters are supplied by the LLAMA_PARAMS node (or defaults).
         # ``extra_args`` are appended verbatim to the llama-server command line;
         # ``llama_kwargs`` are passed to llama_cpp.Llama in python mode.
+        self.alias = str(self.alias or MODEL_ALIAS)
+        self.grammar = grammar_for_alias(self.alias)
         p = normalize_llama_params(self.params)
         self.params = p
         self.ctx_size = p["ctx_size"]
@@ -325,7 +342,7 @@ class LlamaServer:
         args = [
             str(self.executable),
             "--model", str(self.model),
-            "--alias", MODEL_ALIAS,
+            "--alias", self.alias,
             "--api-key", "comfyui-local",
             "--host", "127.0.0.1",
             "--port", str(self.port),
@@ -512,9 +529,10 @@ class LlamaServer:
 
     def chat(self, messages: list[dict], *, seed: int, max_tokens: int, temperature: float,
              top_p: float = 0.8, top_k: int = 20, min_p: float = 0.0,
-             presence_penalty: float = 0.0, repeat_penalty: float = 1.0) -> tuple[str, dict]:
+             presence_penalty: float = 0.0, repeat_penalty: float = 1.0,
+             grammar: str | None = None) -> tuple[str, dict]:
         payload = {
-            "model": MODEL_ALIAS,
+            "model": self.alias,
             "messages": messages,
             "seed": int(seed) % 0xFFFFFFFF,
             "max_tokens": int(max_tokens),
@@ -528,7 +546,7 @@ class LlamaServer:
             # Force structured output so thinking/reasoning models cannot spend
             # the entire token budget on a preamble (llama-server honours both
             # fields; the python shim reads them above).
-            "grammar": JSON_GRAMMAR,
+            "grammar": grammar or self.grammar,
             "json_mode": True,
             "response_format": {"type": "json_object"},
         }
@@ -550,7 +568,7 @@ class ServerManager:
                server.cache_type_v, server.parallel, server.image_min_tokens,
                server.image_max_tokens, tuple(server.extra_args),
                tuple(sorted(server.llama_kwargs.items())),
-               str(server.executable), server.mode)
+               str(server.executable), server.mode, server.alias)
         with LOCK:
             if self._server is not None and self._key == key and self._server.is_running:
                 return self._server

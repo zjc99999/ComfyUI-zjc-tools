@@ -1,6 +1,6 @@
 # YuE2 提示词合成器（yue2-prompt-composer）
 
-一个 ComfyUI 自定义节点：输入一句歌曲总体思路，调用本地 GGUF 大模型（llama.cpp），按 YuE2 四种制作类型的模板生成符合格式的 **音乐描述（style，英文）** 与 **歌词（lyrics，中/英可选）**，并回传 **目标时长（秒，FLOAT）**。前两路输出可直接连到 `YuE2MusicCreate` 的同名字段；第三路 `时长` 可连到 `YuE2GenerateMusic.max_duration` / `EmptyYuE2LatentAudio.seconds`。
+一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；新增 **ACE 提示词合成器** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**。两者复用同一套运行时、互不覆盖，可同时放在画布上。
 
 本项目是 [ComfyUI-zjc-tools](https://github.com/zjc99999/ComfyUI-zjc-tools) 自研工具集的一部分，作为**顶层文件夹** `yue2-prompt-composer/` 存放。
 
@@ -140,22 +140,60 @@ llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`feimao too
 
 ---
 
-## 七、目录结构
+## 七、ACE Music V1 Flash 适配（新增）
+
+节点 **ACE 提示词合成器**（`AceMusicPromptComposer`）输出 `Caption` / `Lyrics` / `时长`，直接连 ACE 基础生成工作流的 Caption / Lyrics / Duration 输入（通常是节点 2/3/4）。
+
+| 制作类型 | 说明 |
+| --- | --- |
+| 歌曲创作 | 自由英文 Caption + 带结构标签歌词；ACE 自己生成 plan/abc |
+| 纯音乐 | Caption 只描述器乐；Lyrics 只保留结构标签（ACE 内部转成 `[Instrumental]`） |
+| 翻唱 | 只生成风格与对齐原曲的歌词；abc/plan 由翻唱工作流节点 19/20 从参考音频转谱提供 |
+
+与 YuE2 节点的关键差异：
+
+- 输出键为 `Caption` / `Lyrics`（首字母大写），使用独立的 GBNF grammar 和 `ace-composer` 模型别名，**不会影响原 YuE2 的 `style`/`lyrics` 契约**。
+- Caption：英文单行、自由描述、**必填非空**；可写 BPM / 调性 / 拍号；歌词不是英文时必须点名语言；没有 12–50 词槽位限制。
+- Lyrics：`[...]` 结构标签独占行即可，接受描述性标签；空字符串表示纯音乐；`Caption + Lyrics ≤ 4096` 字符。
+- 歌词语言下拉覆盖 ACE 官方 30 种语言：选择后写入 Caption 并约束 Lyrics；`跟随思路` 则由总体思路决定。
+- 目标时长 10–600 秒，第三路回传 `FLOAT`，可直连 ACE 的 `Maximum duration`。
+- 不输出 plan/abc：基础生成节点会自行生成；翻唱场景请用外部转谱节点。
+
+模板在 `templates_ace/`；校验失败同样自动重试，结束后强制卸载 LLM 释放显存。可选 **ACE LLAMA参数** 节点与 YuE2 版字段完全一致。适配边界与校验规则见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
+
+**开发验证**：仓库根目录的 `_ace_smoke_test.py` 用桩模块绕过 ComfyUI 依赖，覆盖节点注册、双 grammar 分离、语言注入、纯音乐标签过滤、4096 字符上限、旧键兼容以及 YuE2 回归。执行：
+
+```powershell
+python -m py_compile composer.py llama_runtime.py nodes.py __init__.py
+python _ace_smoke_test.py
+```
+
+输出 `ACE adapter smoke test: PASS` 即表示通过与原 YuE2 节点的兼容性检查。
+
+---
+
+## 八、目录结构
 
 ```
 yue2-prompt-composer/
 ├── __init__.py               ComfyUI 节点注册入口
-├── nodes.py                  节点定义（YuE2PromptComposer + YuE2LlamaParams）
-├── llama_runtime.py          llama.cpp / llama_cpp 运行时、模型注册表扫描、进程管理
-├── composer.py               prompt 构造、JSON 解析、格式校验
+├── nodes.py                  节点定义（YuE2 两个 + ACE 两个）
+├── llama_runtime.py          llama.cpp / llama_cpp 运行时、双 grammar、模型注册表扫描、进程管理
+├── composer.py               prompt 构造、JSON 解析、YuE2/ACE 双格式校验
 ├── README.md                 本文档
 ├── INSTALL.md                安装与更新说明
+├── ACE_ADAPTER.md            ACE 适配契约、边界与验证说明
+├── _ace_smoke_test.py        ACE 适配冒烟测试（离线，不需要 ComfyUI）
 ├── model_paths.json          额外 GGUF 目录/文件配置
 ├── llama_server_config.json  自定义 llama-server.exe 路径配置
 ├── .gitignore
-└── templates/                四种制作类型的 system prompt
-    ├── 文生音乐.md
-    ├── 音乐翻唱.md
-    ├── ABC曲谱.md
+├── templates/                YuE2 四种制作类型的 system prompt
+│   ├── 文生音乐.md
+│   ├── 音乐翻唱.md
+│   ├── ABC曲谱.md
+│   └── 纯音乐.md
+└── templates_ace/            ACE 三种制作类型的 system prompt
+    ├── 歌曲创作.md
+    ├── 翻唱.md
     └── 纯音乐.md
 ```
