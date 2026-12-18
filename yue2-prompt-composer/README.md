@@ -82,7 +82,7 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 
 ### 启动参数 —— 「YuE2 LLAMA参数」节点
 
-llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`feimao tools` 类），其输出连到主节点 **YuE2 提示词合成器** 的 `llama参数` 输入：
+llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`yue2 tools` 类），其输出连到主节点 **YuE2 提示词合成器** 的 `llama参数` 输入：
 
 - 常用项有默认值：`上下文长度`(--ctx-size, 8192)、`CPU线程数`(--threads, 0=自动)、`flash_attn`(auto/on/off)、`KV缓存量化`(--cache-type-k/v)、`并行槽位`(--parallel)、`fit显存限制MiB`(--fit-target, 0=关 fit)、`图片最小/最大token`(--image-min/max-tokens)。
 - **额外参数**文本框：两种写法——
