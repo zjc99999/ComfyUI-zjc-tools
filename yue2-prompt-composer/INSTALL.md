@@ -32,6 +32,10 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 
 画布上会同时出现 **ACE 提示词合成器** 与 **ACE LLAMA参数**，与 YuE2 两个节点并存。ACE 节点输出 `Caption` / `Lyrics` / `时长`，连到 ACE 基础生成工作流即可；模板在 `templates_ace/`，不需要额外 Python 依赖。契约与边界见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
 
+## 新增通用文本拼接节点
+
+画布上还会出现 **带来源拼接文本**（`TextJoinWithSource`，`text` 分类）。用 `拼接数量`（1–16）控制前 N 段 `文本` 参与拼接，`来源标注` 每行给一段起标题，输出按「标注换行正文、段间空行」拼好；再连 ComfyUI 内置 **Save Text** 即可存成文档。ACE 工作流里把 `Caption` 接 `文本1`、`Lyrics` 接 `文本2` 即可。
+
 ## 验证
 
 改完代码或模板后，可在仓库根目录离线跑冒烟测试（无需 ComfyUI 启动）：
@@ -41,4 +45,4 @@ python -m py_compile composer.py llama_runtime.py nodes.py __init__.py
 python _ace_smoke_test.py
 ```
 
-输出 `ACE adapter smoke test: PASS` 表示 ACE 节点注册、grammar、Caption/Lyrics 校验与 YuE2 回归检查均通过。
+输出 `ACE adapter smoke test: PASS` 表示 ACE 节点注册、grammar、Caption/Lyrics 校验、YuE2 回归以及带来源文本拼接的输出格式均通过。

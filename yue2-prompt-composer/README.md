@@ -174,12 +174,36 @@ python _ace_smoke_test.py
 
 ---
 
-## 八、目录结构
+## 八、带来源拼接文本节点（通用）
+
+ComfyUI 内置只有 **Concatenate Text**（两段 + 分隔符）和 **Save Text**（写文件），没有「按数量拼接多段并自动标注来源」的节点。本插件新增 **带来源拼接文本**（`TextJoinWithSource`），放在 `text` 分类：
+
+- `拼接数量`：1–16，只取前 N 个 `文本` 输入，后面的忽略。
+- `来源标注`：多行，每行一个来源名，依次对应 `文本1`、`文本2`……；空行或行数不足时自动填 `来源 N`。
+- `文本1`…`文本16`：可连线的字符串输入（多行）。
+- `段落间空行`（默认开）：段间 `\\n\\n`，关闭则 `\\n`。
+- `包含序号`（默认关）：在标注前加 `1. ` 这样的序号。
+
+输出格式（默认）：
+
+```
+【歌曲风格】
+<文本1>
+
+【歌词】
+<文本2>
+```
+
+ACE 工作流用法：`AceMusicPromptComposer.Caption` → `文本1`，`Lyrics` → `文本2`，`拼接数量=2`，`来源标注` 填 `歌曲风格` 换行 `歌词`；输出连到内置 **Save Text** 节点即可保存为 `.txt` / `.md`。冒烟测试已覆盖该输出格式。
+
+---
+
+## 九、目录结构
 
 ```
 yue2-prompt-composer/
 ├── __init__.py               ComfyUI 节点注册入口
-├── nodes.py                  节点定义（YuE2 两个 + ACE 两个）
+├── nodes.py                  节点定义（YuE2 两个 + ACE 两个 + 文本拼接一个）
 ├── llama_runtime.py          llama.cpp / llama_cpp 运行时、双 grammar、模型注册表扫描、进程管理
 ├── composer.py               prompt 构造、JSON 解析、YuE2/ACE 双格式校验
 ├── README.md                 本文档

@@ -505,15 +505,100 @@ class AceLlamaParams(YuE2LlamaParams):
     )
 
 
+class TextJoinWithSource:
+    """按『拼接数量』把前 N 段文本拼成带来源标注的文档文本。
+
+    典型用法：ACE 工作流里把 Caption（歌曲风格）接『文本1』、Lyrics 接『文本2』，
+    拼接数量=2，来源标注=「歌曲风格\\n歌词」，输出再连内置 Save Text 节点存成 .txt/.md。
+    """
+
+    MAX_SEGMENTS = 16
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        required = {
+            "拼接数量": (
+                "INT",
+                {
+                    "default": 2,
+                    "min": 1,
+                    "max": cls.MAX_SEGMENTS,
+                    "step": 1,
+                    "tooltip": "实际参与拼接的段落数；只取前 N 个『文本』输入，后面的忽略。",
+                },
+            ),
+            "来源标注": (
+                "STRING",
+                {
+                    "multiline": True,
+                    "default": "歌曲风格\n歌词",
+                    "tooltip": (
+                        "每行一个来源名，依次对应文本1、文本2……；"
+                        "某行为空或行数不足时自动用『来源 N』。"
+                    ),
+                },
+            ),
+        }
+        for i in range(1, cls.MAX_SEGMENTS + 1):
+            required[f"文本{i}"] = (
+                "STRING",
+                {
+                    "multiline": True,
+                    "default": "",
+                    "tooltip": f"第 {i} 段文本；只有拼接数量 >= {i} 时才生效。",
+                },
+            )
+        return {
+            "required": required,
+            "optional": {
+                "段落间空行": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "开启时段落之间空一行（\\n\\n），关闭时只换一行（\\n）。",
+                    },
+                ),
+                "包含序号": (
+                    "BOOLEAN",
+                    {"default": False, "tooltip": "在来源标注前加『1. 』这样的序号。"},
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("拼接文本",)
+    FUNCTION = "join"
+    CATEGORY = "text"
+    DESCRIPTION = (
+        "通用字符串拼接：用『拼接数量』控制前 N 段文本参与拼接，每段单独一行来源标注+换行正文，"
+        "段间默认空行。把输出连到 ComfyUI 内置 Save Text 即可存成文档。"
+    )
+
+    def join(self, 拼接数量, 来源标注, 段落间空行=True, 包含序号=False, **文本段):
+        n = max(1, min(self.MAX_SEGMENTS, int(拼接数量)))
+        labels = [line.strip() for line in str(来源标注 or "").splitlines()]
+        parts = []
+        for idx in range(n):
+            raw = 文本段.get(f"文本{idx + 1}", "")
+            text = str(raw or "").rstrip()
+            label = labels[idx] if idx < len(labels) and labels[idx] else f"来源 {idx + 1}"
+            head = f"{idx + 1}. " if 包含序号 else ""
+            parts.append(f"【{head}{label}】\n{text}")
+        separator = "\n\n" if 段落间空行 else "\n"
+        return (separator.join(parts),)
+
+
 NODE_CLASS_MAPPINGS = {
     "YuE2PromptComposer": YuE2PromptComposer,
     "YuE2LlamaParams": YuE2LlamaParams,
     "AceMusicPromptComposer": AceMusicPromptComposer,
     "AceLlamaParams": AceLlamaParams,
+    "TextJoinWithSource": TextJoinWithSource,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "YuE2PromptComposer": "YuE2 提示词合成器",
     "YuE2LlamaParams": "YuE2 LLAMA参数",
     "AceMusicPromptComposer": "ACE 提示词合成器",
     "AceLlamaParams": "ACE LLAMA参数",
+    "TextJoinWithSource": "带来源拼接文本",
 }

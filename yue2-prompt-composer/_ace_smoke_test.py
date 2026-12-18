@@ -35,6 +35,7 @@ runtime = sys.modules["yue2_prompt_composer.llama_runtime"]
 expected = {
     "YuE2PromptComposer", "YuE2LlamaParams",
     "AceMusicPromptComposer", "AceLlamaParams",
+    "TextJoinWithSource",
 }
 assert set(nodes.NODE_CLASS_MAPPINGS) == expected, nodes.NODE_CLASS_MAPPINGS
 assert nodes.YuE2PromptComposer.RETURN_NAMES == ("音乐描述", "歌词", "时长")
@@ -47,6 +48,27 @@ schema = nodes.AceMusicPromptComposer.INPUT_TYPES()
 assert schema["required"]["制作类型"][0] == ["歌曲创作", "纯音乐", "翻唱"]
 assert schema["required"]["目标时长秒"][1]["max"] == 600
 assert len(schema["required"]["歌词语言"][0]) == 31
+
+# 1b. Generic text join node: count-controlled, source labels, newline blocks.
+join = nodes.TextJoinWithSource()
+join_schema = join.INPUT_TYPES()
+assert join_schema["required"]["拼接数量"][1]["max"] == 16
+assert "文本16" in join_schema["required"]
+assert nodes.TextJoinWithSource.RETURN_NAMES == ("拼接文本",)
+out = join.join(
+    2, "歌曲风格\n歌词",
+    文本1="J-pop, 172 BPM",
+    文本2="[Verse]\n花が咲く\n\n[Chorus]\n走り出せ",
+)
+assert out == (
+    "【歌曲风格】\nJ-pop, 172 BPM\n\n"
+    "【歌词】\n[Verse]\n花が咲く\n\n[Chorus]\n走り出せ",
+), repr(out)
+out2 = join.join(
+    3, "A\n\nC", 段落间空行=False, 包含序号=True,
+    文本1="x", 文本2="y", 文本3="z",
+)
+assert out2 == ("【1. A】\nx\n【2. 来源 2】\ny\n【3. C】\nz",), repr(out2)
 
 # 2. Grammar separation.
 assert "\\\"style\\\"" in runtime.JSON_GRAMMAR_YUE2
