@@ -184,6 +184,8 @@ ComfyUI 内置只有 **Concatenate Text**（两段 + 分隔符）和 **Save Text
 - `段落间空行`（默认开）：段间 `\\n\\n`，关闭则 `\\n`。
 - `包含序号`（默认关）：在标注前加 `1. ` 这样的序号。
 
+节点界面只显示前 `拼接数量` 个文本框；改数量时会自动隐藏多余输入框，但它们的连线/值仍保留，方便临时切换段数。
+
 输出格式（默认）：
 
 ```
@@ -204,6 +206,7 @@ ACE 工作流用法：`AceMusicPromptComposer.Caption` → `文本1`，`Lyrics` 
 yue2-prompt-composer/
 ├── __init__.py               ComfyUI 节点注册入口
 ├── nodes.py                  节点定义（YuE2 两个 + ACE 两个 + 文本拼接一个）
+├── web/text_join.js          前端扩展：按拼接数量隐藏多余文本框
 ├── llama_runtime.py          llama.cpp / llama_cpp 运行时、双 grammar、模型注册表扫描、进程管理
 ├── composer.py               prompt 构造、JSON 解析、YuE2/ACE 双格式校验
 ├── README.md                 本文档
