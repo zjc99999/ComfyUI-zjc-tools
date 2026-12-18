@@ -161,6 +161,8 @@ llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`feimao too
 
 模板在 `templates_ace/`；校验失败同样自动重试，结束后强制卸载 LLM 释放显存。可选 **ACE LLAMA参数** 节点与 YuE2 版字段完全一致。适配边界与校验规则见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
 
+节点菜单分类：YuE2 两个节点在 `yue2 tools`，ACE 两个节点在 `ace tools`；这个分类只影响 ComfyUI 菜单/搜索的分组显示，不影响工作流按类名引用节点。
+
 **开发验证**：仓库根目录的 `_ace_smoke_test.py` 用桩模块绕过 ComfyUI 依赖，覆盖节点注册、双 grammar 分离、语言注入、纯音乐标签过滤、4096 字符上限、旧键兼容以及 YuE2 回归。执行：
 
 ```powershell

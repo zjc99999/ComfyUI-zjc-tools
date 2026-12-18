@@ -44,6 +44,8 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 | 纯音乐 | Caption 只描述器乐；Lyrics 只输出标签行（ACE 内部转 `[Instrumental]`） |
 | 翻唱 | 只生成风格与对齐原曲字数的歌词；abc/plan 必须来自参考音频转谱（节点 19/20） |
 
+节点菜单分类：YuE2 两个节点为 `yue2 tools`，ACE 两个节点为 `ace tools`。`CATEGORY` 只影响 ComfyUI 菜单/搜索分组，工作流按类名引用节点，改分类不需要迁移旧工作流。
+
 ## 4. 明确不做的事
 
 - 不在本节点生成 `plan` / `abc` / `bpm` / `key` 字段；GBNF grammar 只允许 `Caption` 和 `Lyrics`。

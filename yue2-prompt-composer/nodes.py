@@ -142,7 +142,7 @@ class YuE2PromptComposer:
     RETURN_TYPES = ("STRING", "STRING", "FLOAT")
     RETURN_NAMES = ("音乐描述", "歌词", "时长")
     FUNCTION = "compose"
-    CATEGORY = "feimao tools"
+    CATEGORY = "yue2 tools"
     DESCRIPTION = (
         "输入歌曲总体思路，用本地 GGUF 大模型按 YuE2 四种制作类型的模板，"
         "生成符合格式的『风格』(英文) 与『歌词』(中/英可选)，直接连到 YuE2MusicCreate。"
@@ -295,7 +295,7 @@ class AceMusicPromptComposer:
     RETURN_TYPES = ("STRING", "STRING", "FLOAT")
     RETURN_NAMES = ("Caption", "Lyrics", "时长")
     FUNCTION = "compose"
-    CATEGORY = "feimao tools"
+    CATEGORY = "ace tools"
     DESCRIPTION = (
         "输入歌曲总体思路，用本地 GGUF 大模型按 ACE Music V1 Flash 的格式生成 "
         "Caption（描述声音，非空）、Lyrics（结构标签独占行）与时长（秒, FLOAT）。"
@@ -453,7 +453,7 @@ class YuE2LlamaParams:
     RETURN_TYPES = ("LLAMA_PARAMS",)
     RETURN_NAMES = ("llama参数",)
     FUNCTION = "build"
-    CATEGORY = "feimao tools"
+    CATEGORY = "yue2 tools"
     DESCRIPTION = (
         "YuE2 提示词合成器的 llama 启动参数：常用项有默认值，额外参数在文本框里输入。"
         "输出连到 YuE2 提示词合成器的『llama参数』输入；不接该节点则合成器用全部默认值。"
@@ -498,6 +498,7 @@ class YuE2LlamaParams:
 class AceLlamaParams(YuE2LlamaParams):
     """ACE 提示词合成器使用的 llama 启动参数（字段与 YuE2 版完全一致）。"""
 
+    CATEGORY = "ace tools"
     DESCRIPTION = (
         "ACE 提示词合成器的 llama 启动参数：常用项有默认值，额外参数在文本框里输入。"
         "输出连到 ACE 提示词合成器的『llama参数』输入；不接该节点则合成器用全部默认值。"

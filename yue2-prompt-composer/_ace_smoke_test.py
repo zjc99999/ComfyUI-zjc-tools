@@ -39,6 +39,10 @@ expected = {
 assert set(nodes.NODE_CLASS_MAPPINGS) == expected, nodes.NODE_CLASS_MAPPINGS
 assert nodes.YuE2PromptComposer.RETURN_NAMES == ("音乐描述", "歌词", "时长")
 assert nodes.AceMusicPromptComposer.RETURN_NAMES == ("Caption", "Lyrics", "时长")
+assert nodes.YuE2PromptComposer.CATEGORY == "yue2 tools"
+assert nodes.YuE2LlamaParams.CATEGORY == "yue2 tools"
+assert nodes.AceMusicPromptComposer.CATEGORY == "ace tools"
+assert nodes.AceLlamaParams.CATEGORY == "ace tools"
 schema = nodes.AceMusicPromptComposer.INPUT_TYPES()
 assert schema["required"]["制作类型"][0] == ["歌曲创作", "纯音乐", "翻唱"]
 assert schema["required"]["目标时长秒"][1]["max"] == 600
