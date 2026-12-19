@@ -234,6 +234,80 @@ def ace_language_spec(language: str) -> tuple[str, str, str]:
     return ACE_LANGUAGE_SPECS.get(str(language), ACE_LANGUAGE_SPECS["跟随思路"])
 
 
+def lyrics_metric_hint(reference_lyrics: str) -> str:
+    """Build a per-line syllable/count template from reference lyrics.
+
+    Chinese cover lyrics must match the original line count and rough syllable
+    count, otherwise the ACE score cannot be sung cleanly.  This turns a pasted
+    original-lyrics txt into a compact section -> per-line character-count map
+    that the LLM can follow without copying the original words verbatim.
+    """
+    sections: list[tuple[str, list[int]]] = []
+    current = "Verse"
+    for raw in str(reference_lyrics or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if ACE_LYRIC_TAG_RE.match(line):
+            current = line.strip("[] ").strip() or "Verse"
+            sections.append((current, []))
+            continue
+        # Count singable units: CJK chars, letters and digits; ignore punctuation.
+        count = len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", line))
+        if count:
+            if not sections:
+                sections.append((current, []))
+            sections[-1][1].append(count)
+    if not sections:
+        return ""
+    lines = []
+    for label, counts in sections:
+        if not counts:
+            continue
+        lines.append(
+            f"[{label}] " + "；".join(f"第{i}句{n}字" for i, n in enumerate(counts, 1))
+        )
+    if not lines:
+        return ""
+    return (
+        "原歌词字数/断句模板（仅供统计：段落数、每段句数与每句字数都要对齐，允许换词；"
+        "注意这是统计表，不是歌词排版——输出 Lyrics 时每句必须独占一行，"
+        "禁止用斜杠或竖线把多句拼在同一行，也不要写出字数标注）：\n"
+        + "\n".join(lines)
+    )
+
+
+def lyrics_metric_mismatch(reference_lyrics: str, lyrics: str) -> bool:
+    """True when generated lyrics don't follow the reference section/line metrics."""
+
+    def parse(text: str) -> list[tuple[str, list[int]]]:
+        out: list[tuple[str, list[int]]] = []
+        label = "Verse"
+        for raw in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            line = raw.strip()
+            if not line:
+                continue
+            if ACE_LYRIC_TAG_RE.match(line):
+                label = line.strip("[] ").strip() or "Verse"
+                out.append((label, []))
+                continue
+            count = len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", line))
+            if count:
+                if not out:
+                    out.append((label, []))
+                out[-1][1].append(count)
+        return [(label, counts) for label, counts in out if counts]
+
+    ref = parse(reference_lyrics)
+    got = parse(lyrics)
+    if not ref or not got or len(ref) != len(got):
+        return True
+    for (ref_label, ref_counts), (got_label, got_counts) in zip(ref, got):
+        if ref_label.lower() != got_label.lower() or ref_counts != got_counts:
+            return True
+    return False
+
+
 def ace_build_system_prompt(mode: str, language: str) -> str:
     instruction = ace_load_template(mode)
     if mode == "纯音乐":
@@ -266,7 +340,15 @@ def ace_build_system_prompt(mode: str, language: str) -> str:
         + instruction
         + "\n\n## 本次附加约束\n"
         + lang_line
+        + "\nLyrics 每一句唱词必须独占一行；禁止用 /、|、／ 等符号把多句拼在同一行；"
+          "禁止输出字数标注、序号、翻译或任何说明文字。"
         + "\nCaption 不能为空；Caption 与 Lyrics 合计不得超过 4096 个字符。"
+        + (
+            "\n翻唱模式禁止输出空 Lyrics；必须输出带 [Verse]/[Chorus] 等结构标签的实际唱词，"
+            "按思路里的原曲结构填写，不允许输出空字符串或纯音乐。"
+            if mode == "翻唱"
+            else ""
+        )
     )
 
 
@@ -340,6 +422,8 @@ def ace_validate_caption(caption, mode: str) -> str:
     text = str(caption or "").strip().replace("\r", " ").replace("\n", " ")
     if not text:
         raise ValueError("Caption 为空；ACE 的 Caption 必须非空")
+    if re.fullmatch(r"[\s.。…]+", text):
+        raise ValueError("Caption 不能只写省略号/占位符；请写实际的英文声音描述")
     text = re.sub(r"\s{2,}", " ", text)
     if mode == "纯音乐" and _ace_pure_caption_has_vocal_words(text):
         raise ValueError("纯音乐 Caption 不得出现人声/演唱描述（no vocals 除外）")
@@ -373,6 +457,8 @@ def ace_validate_lyrics(lyrics, mode: str) -> str:
     if not text:
         # ACE treats empty lyrics as instrumental.
         return ""
+    if re.fullmatch(r"[\s.。…]+", text):
+        raise ValueError("Lyrics 不能只写省略号/占位符；请输出带结构标签的实际唱词")
     lines = [line.strip() for line in text.split("\n")]
     tag_count = 0
     word_lines = 0
@@ -386,6 +472,10 @@ def ace_validate_lyrics(lyrics, mode: str) -> str:
             continue
         if re.search(r"[（(](?:音乐|器乐|间奏|旁白|注|translate)", line, re.IGNORECASE):
             raise ValueError(f"歌词里不要写音乐说明或旁白：{line}")
+        if len(re.findall(r"\s[/|／]\s", line)) >= 1 or re.search(r"\d+\s*字", line):
+            raise ValueError(
+                f"歌词一行只能写一句；不要用 / 或 | 把多句拼在同一行，也不要写字数标注：{line}"
+            )
         word_lines += 1
     if tag_count == 0:
         raise ValueError("ACE 歌词缺少结构标签（如 [Verse]），请把标签单独写成一行")

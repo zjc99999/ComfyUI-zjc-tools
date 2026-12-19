@@ -3,19 +3,31 @@ from __future__ import annotations
 
 import base64
 import copy
+import gc
 import io
 import json
 import logging
+import re
 import shlex
+import time
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 from . import composer
+from . import ace_lrc
+from .ace_cover_audio import (
+    build_plan,
+    default_caption,
+    parse_abc_header,
+    structure_hint,
+)
 from .llama_runtime import (
     ACE_MODEL_ALIAS,
     DEFAULT_LLM,
     DEFAULT_MMPROJ,
+    JSON_GRAMMAR_ACE_CAPTION,
     NO_VISION,
     model_options,
     normalize_llama_params,
@@ -25,6 +37,18 @@ from .llama_runtime import (
 
 LOGGER = logging.getLogger("ComfyUI.YuE2PromptComposer")
 ACE_LOGGER = logging.getLogger("ComfyUI.AceMusicPromptComposer")
+ACE_DEBUG_LOG = Path(__file__).with_name("ace_prompt_debug.log")
+
+
+def _debug_ace_output(raw: str) -> None:
+    """Persist the LLM's raw output so empty/invalid lyrics can be diagnosed."""
+    try:
+        with ACE_DEBUG_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+            handle.write(raw[:8000])
+            handle.write("\n")
+    except OSError:
+        pass
 
 
 def _image_to_data_url(image, max_edge: int = 1024) -> str:
@@ -290,6 +314,28 @@ class AceMusicPromptComposer:
             "LLAMA_PARAMS",
             {"tooltip": "可选。连『ACE LLAMA参数』或『YuE2 LLAMA参数』节点设置上下文/线程/显存；不接则用全部默认值。"},
         )
+        schema["optional"]["参考歌词"] = (
+            "STRING",
+            {
+                "default": "",
+                "multiline": True,
+                "tooltip": (
+                    "翻唱专用：粘贴原歌词 txt（或用『ACE 翻唱：读取歌词TXT』节点）。"
+                    "严格模式会逐字保留原歌词；宽松模式只把它当主题/情绪参考。"
+                ),
+            },
+        )
+        schema["optional"]["严格约束原歌词"] = (
+            "BOOLEAN",
+            {
+                "default": True,
+                "tooltip": (
+                    "开启（默认）：必须逐字保留原歌词，段落/行数/每句字数完全一致，不允许加词改词；"
+                    "关闭：仅参考原歌词的主题与情绪，可自由改写。"
+                    "可接『ACE翻唱：LRC转结构歌词』的『严格约束』输出。"
+                ),
+            },
+        )
         return schema
 
     RETURN_TYPES = ("STRING", "STRING", "FLOAT")
@@ -325,10 +371,41 @@ class AceMusicPromptComposer:
         参考图片=None,
         自定义LLM路径="",
         自定义视觉模型路径="",
+        参考歌词="",
+        严格约束原歌词=True,
     ):
         idea = str(总体思路 or "").strip()
         if not idea:
             raise ValueError("请先写总体思路")
+        base_idea = idea  # original idea without the strict-lyrics appendix
+
+        strict = 严格约束原歌词 is not False
+        reference_lyrics = str(参考歌词 or "").strip()
+        # In strict cover mode the LLM produces ONLY the Caption; the lyrics
+        # are used verbatim from the source file.  This makes it impossible
+        # for the model to add, drop or rewrite any word.
+        caption_only = 制作类型 == "翻唱" and bool(reference_lyrics) and strict
+        metric_hint = (
+            composer.lyrics_metric_hint(reference_lyrics)
+            if reference_lyrics and strict
+            else ""
+        )
+        if reference_lyrics:
+            if strict:
+                idea = (
+                    f"{idea}\n\n【参考原歌词（严格模式：必须逐字保留）】\n{reference_lyrics}\n"
+                    "【严格模式要求】输出 Lyrics 时逐字复制上面的原歌词，只保留/补全结构标签；"
+                    "不得增删改任何字、词、标点；段落数、每段行数、每句字数与断句必须与原文完全一致；"
+                    "不得自行加段、删段、加词、改词或翻译。原歌词里没有的词一个都不要写。"
+                )
+                if metric_hint:
+                    idea += f"\n{metric_hint}"
+            else:
+                idea = (
+                    f"{idea}\n\n【参考原歌词（宽松模式：仅作主题/情绪参考）】\n{reference_lyrics}\n"
+                    "宽松模式下允许自由改写段落、字数与句式，不必对齐原歌词的字数与断句，"
+                    "也不要照抄字面。"
+                )
 
         model_path = resolve_model(str(自定义LLM路径).strip() or llm_model)
         if vision_model == NO_VISION and not str(自定义视觉模型路径).strip():
@@ -340,8 +417,20 @@ class AceMusicPromptComposer:
             raise ValueError("接了参考图片，但没有选择/填写视觉模型(mmproj)")
 
         llama_params = normalize_llama_params(llama参数)
-        system_prompt = composer.ace_build_system_prompt(制作类型, 歌词语言)
-        user_prompt = composer.ace_build_user_prompt(idea, 制作类型, int(目标时长秒))
+        if caption_only:
+            system_prompt = (
+                "你是 ACE Music V1 Flash 的 Caption 生成器。只输出一个 JSON 对象："
+                "{\"Caption\": \"<英文声音描述>\"}。不要输出 Lyrics、plan 等其它字段，"
+                "不要 Markdown、解释或思考过程。Caption 必须是非空的英文声音描述，"
+                "包含人声、编曲、情绪与混音等信息。"
+            )
+            user_prompt = (
+                f"歌曲总体思路：\n{base_idea}\n\n制作类型：{制作类型}\n"
+                f"目标时长：约 {int(目标时长秒)} 秒。\n只输出 Caption。"
+            )
+        else:
+            system_prompt = composer.ace_build_system_prompt(制作类型, 歌词语言)
+            user_prompt = composer.ace_build_user_prompt(idea, 制作类型, int(目标时长秒))
 
         messages: list[dict] = [{"role": "system", "content": system_prompt}]
         user_content = [{"type": "text", "text": user_prompt}]
@@ -372,13 +461,75 @@ class AceMusicPromptComposer:
                         seed=int(seed) + attempt,
                         max_tokens=int(max_tokens),
                         temperature=temp,
+                        grammar=JSON_GRAMMAR_ACE_CAPTION if caption_only else None,
                     )
                     last_raw = text
+                    _debug_ace_output(f"[attempt {attempt + 1}]\n{text}")
                     ACE_LOGGER.info("[ACE提示词] 模型原始输出(第%d次):\n%s", attempt + 1, text[:2000])
+                    if caption_only:
+                        caption = composer.ace_validate_caption(
+                            composer.ace_extract_json(text).get("Caption", ""), 制作类型
+                        )
+                        lyrics = composer.ace_validate_lyrics(reference_lyrics, "翻唱")
+                        return (caption, lyrics, float(目标时长秒))
                     caption, lyrics = composer.ace_parse_and_validate(text, 制作类型)
+                    if 制作类型 == "翻唱" and not lyrics.strip():
+                        raise ValueError(
+                            "翻唱模式不允许空歌词：必须按原曲结构输出带 [Verse]/[Chorus] 标签的实际唱词"
+                        )
+                    if 制作类型 == "翻唱" and reference_lyrics and strict:
+                        # Strict mode must be deterministic: the LLM only supplies
+                        # the Caption.  Lyrics come straight from the original
+                        # file, so no model can add, drop or rewrite a word.
+                        lyrics = composer.ace_validate_lyrics(reference_lyrics, "翻唱")
+                        return (caption, lyrics, float(目标时长秒))
+                    if 制作类型 == "翻唱" and reference_lyrics:
+                        mismatch = composer.lyrics_metric_mismatch(reference_lyrics, lyrics)
+                        if strict and mismatch:
+                            if attempt < int(重试次数):
+                                messages.append(
+                                    {
+                                        "role": "user",
+                                        "content": (
+                                            "上一次输出的歌词没有逐字对齐参考原歌词（加词、改词、"
+                                            "改字数或段落不一致）。请重新只输出一个 JSON 对象："
+                                            "Lyrics 必须逐字复制参考原歌词，只保留结构标签，"
+                                            "不得增删改任何字词，段落/行数/每句字数完全一致。"
+                                        ),
+                                    }
+                                )
+                                last_error = ValueError("歌词未严格对齐原歌词")
+                                continue
+                            ACE_LOGGER.warning(
+                                "[ACE提示词] 严格模式下字数/断句仍未完全对齐参考歌词：%s",
+                                metric_hint[:600],
+                            )
+                        elif mismatch:
+                            ACE_LOGGER.info(
+                                "[ACE提示词] 宽松模式：未对齐参考歌词字数/断句（属正常）。"
+                            )
                     return (caption, lyrics, float(目标时长秒))
                 except Exception as exc:  # noqa: BLE001 - retry on any parse/validate error
                     last_error = exc
+                    if caption_only:
+                        correction = (
+                            f"上一次输出无效：{exc}。请只输出一个 JSON 对象："
+                            "{\"Caption\": \"<非空英文声音描述>\"}，不要 Lyrics 字段、"
+                            "占位符或解释。"
+                        )
+                    elif 制作类型 == "翻唱" and "空歌词" in str(exc):
+                        correction = (
+                            "上一次输出违反了翻唱规则：Lyrics 不能为空。"
+                            "请重新只输出一个 JSON 对象，Lyrics 必须是带 [Verse]/[Chorus] "
+                            "等结构标签的中文唱词，段落数、每段行数与思路里的原曲结构一致。"
+                        )
+                    else:
+                        correction = (
+                            f"上一次输出无效：{exc}。请重新只输出一个 JSON 对象："
+                            "Caption 必须是非空英文声音描述，Lyrics 必须是带结构标签的实际唱词；"
+                            "禁止用 ... 等省略号或占位符代替内容。"
+                        )
+                    messages.append({"role": "user", "content": correction})
             snippet = last_raw[:500].replace("\n", "\\n") if last_raw else "<空>"
             raise RuntimeError(
                 f"生成 Caption/Lyrics 失败（重试 {重试次数} 次后）：{last_error}。"
@@ -509,7 +660,8 @@ class TextJoinWithSource:
     """按『拼接数量』把前 N 段文本拼成带来源标注的文档文本。
 
     典型用法：ACE 工作流里把 Caption（歌曲风格）接『文本1』、Lyrics 接『文本2』，
-    拼接数量=2，来源标注=「歌曲风格\\n歌词」，输出再连内置 Save Text 节点存成 .txt/.md。
+    拼接数量=2，来源标注=「歌曲风格|歌词」，输出再连内置 Save Text 节点存成 .txt/.md。
+    来源标注用 | 或换行分隔多个来源名，依次对应文本1、文本2……
     """
 
     MAX_SEGMENTS = 16
@@ -530,11 +682,11 @@ class TextJoinWithSource:
             "来源标注": (
                 "STRING",
                 {
-                    "multiline": True,
-                    "default": "歌曲风格\n歌词",
+                    "multiline": False,
+                    "default": "歌曲风格|歌词",
                     "tooltip": (
-                        "每行一个来源名，依次对应文本1、文本2……；"
-                        "某行为空或行数不足时自动用『来源 N』。"
+                        "用 | 或换行分隔来源名，依次对应文本1、文本2……（旧工作流里的换行仍兼容）；"
+                        "某项为空或数量不足时自动用『来源 N』。单行输入，不占大文本框。"
                     ),
                 },
             ),
@@ -576,7 +728,14 @@ class TextJoinWithSource:
 
     def join(self, 拼接数量, 来源标注, 段落间空行=True, 包含序号=False, **文本段):
         n = max(1, min(self.MAX_SEGMENTS, int(拼接数量)))
-        labels = [line.strip() for line in str(来源标注 or "").splitlines()]
+        label_text = (
+            str(来源标注 or "")
+            .replace("|", "\n")
+            .replace("；", "\n")
+            .replace(";", "\n")
+            .replace("、", "\n")
+        )
+        labels = [line.strip() for line in label_text.splitlines()]
         parts = []
         for idx in range(n):
             raw = 文本段.get(f"文本{idx + 1}", "")
@@ -588,8 +747,482 @@ class TextJoinWithSource:
         return (separator.join(parts),)
 
 
+class AceCoverAudioToScorePlan:
+    """Transcribe a referenced song (MP3/WAV) into ACE Music Flash's abc + plan inputs."""
+
+    NO_ENCODER = "(未安装 SheetSage2 音频编码器，见 README)"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        try:
+            import folder_paths
+
+            encoders = folder_paths.get_filename_list("audio_encoders")
+        except Exception:
+            encoders = []
+        if not encoders:
+            encoders = [cls.NO_ENCODER]
+        return {
+            "required": {
+                "audio": ("AUDIO", {"tooltip": "LoadAudio 节点输出的 AUDIO；MP3/WAV 都可以。"}),
+                "audio_encoder_name": (
+                    encoders,
+                    {
+                        "default": encoders[0],
+                        "tooltip": "必须是 SheetSage2 音频编码器（sheetsage2_bf16.safetensors），放到 ComfyUI/models/audio_encoders/。",
+                    },
+                ),
+            },
+            "optional": {
+                "caption": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "新翻唱的风格描述。留空时根据转录出的调性/速度/拍号自动生成。",
+                    },
+                ),
+                "mode": (
+                    ["full", "melody"],
+                    {
+                        "default": "full",
+                        "tooltip": "full=旋律+和弦（更贴近原曲）；melody=仅旋律（伴奏自由度更高）。",
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "FLOAT", "INT", "STRING", "INT", "STRING")
+    RETURN_NAMES = ("abc", "plan", "duration", "bpm", "keyscale", "timesignature", "caption")
+    FUNCTION = "convert"
+    CATEGORY = "audio/ace"
+    DESCRIPTION = (
+        "用 SheetSage2 把参考歌曲转成 ABC 乐谱，并从乐谱头生成 ACE Music Flash 需要的 YAML plan。"
+        "abc 和 plan 可直接接到『ACE Music Flash Generate Music』的 abc / plan 输入。"
+    )
+
+    @staticmethod
+    def _load_encoder(name):
+        if name == AceCoverAudioToScorePlan.NO_ENCODER:
+            raise RuntimeError(
+                "未找到 SheetSage2 音频编码器。请下载 "
+                "https://huggingface.co/Comfy-Org/YuE2/resolve/main/audio_encoders/sheetsage2_bf16.safetensors "
+                "放到 ComfyUI/models/audio_encoders/ 后重启 ComfyUI。"
+            )
+        import folder_paths
+        import comfy.utils
+        from comfy.audio_encoders import audio_encoders as audio_encoder_module
+
+        path = folder_paths.get_full_path_or_raise("audio_encoders", name)
+        sd = comfy.utils.load_torch_file(path, safe_load=True)
+        try:
+            encoder = audio_encoder_module.load_audio_encoder_from_sd(sd)
+        finally:
+            del sd
+        if encoder is None or not hasattr(encoder, "generate_abc"):
+            raise RuntimeError(
+                f"音频编码器 {name!r} 不是 SheetSage2 转录模型，无法生成 ABC。"
+            )
+        return encoder
+
+    def convert(self, audio, audio_encoder_name, caption="", mode="full"):
+        if not isinstance(audio, dict) or "waveform" not in audio or "sample_rate" not in audio:
+            raise RuntimeError("audio 输入无效：请从 LoadAudio 节点连接 AUDIO。")
+        sample_rate = int(audio["sample_rate"])
+        if sample_rate <= 0:
+            raise RuntimeError("音频采样率无效。")
+        waveform = audio["waveform"]
+        duration = float(waveform.shape[-1]) / float(sample_rate)
+        if duration <= 0:
+            raise RuntimeError("音频长度为 0，无法转录。")
+
+        encoder = None
+        try:
+            encoder = self._load_encoder(audio_encoder_name)
+            scores = encoder.generate_abc(
+                waveform, sample_rate, melody_only=(mode == "melody")
+            )
+        finally:
+            if encoder is not None:
+                del encoder
+            gc.collect()
+            try:
+                import comfy.model_management
+
+                comfy.model_management.soft_empty_cache(force=True)
+            except Exception:
+                pass
+
+        if not scores or not str(scores[0]).strip():
+            raise RuntimeError("SheetSage2 没有从这段音频中读出乐谱，请试试更干净的音频或更短的片段。")
+        abc = str(scores[0]).strip() + "\n"
+        meta = parse_abc_header(abc)
+        base_caption = (caption or "").strip() or default_caption(meta, duration, mode)
+        hint = structure_hint(abc)
+        caption = f"{base_caption}；{hint}" if hint else base_caption
+        plan = build_plan(caption, meta, duration)
+        return (
+            abc,
+            plan,
+            duration,
+            int(meta["bpm"]),
+            str(meta["keyscale"]),
+            int(meta["timesignature"]),
+            caption,
+        )
+
+
+class AceCoverLoadLyricsTxt:
+    """Load a reference-lyrics txt/lrc from ComfyUI/input for ACE cover mode."""
+
+    @staticmethod
+    def _list_lyric_files() -> list[str]:
+        import os
+
+        import folder_paths
+
+        base = folder_paths.get_input_directory()
+        files: list[str] = []
+        for root, _dirs, names in os.walk(base):
+            for name in names:
+                if name.lower().endswith((".txt", ".lrc")):
+                    rel = os.path.relpath(os.path.join(root, name), base)
+                    files.append(rel.replace("\\", "/"))
+        return sorted(files)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        try:
+            files = cls._list_lyric_files()
+        except Exception:
+            files = []
+        if not files:
+            files = ["<把歌词txt或lrc放进ComfyUI/input目录>"]
+        return {
+            "required": {
+                "歌词文件": (
+                    files,
+                    {"tooltip": "从 ComfyUI/input 目录选择 .txt 或 .lrc；也可点下面的『上传歌词文件』按钮直接上传（存到 input/ace_lyrics）。放在子目录里也会列出。"},
+                ),
+            },
+            "optional": {
+                "保留时间戳": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "默认关=去掉LRC时间戳，直接给提示词合成器当字数模板；开=保留时间轴，接到『ACE翻唱：LRC转结构歌词』做段落对齐。",
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("参考歌词",)
+    FUNCTION = "load"
+    CATEGORY = "ace tools"
+    DESCRIPTION = "读取 ComfyUI/input 下的原歌词 txt/lrc（可点『上传歌词文件』按钮上传），输出给『ACE 提示词合成器』的『参考歌词』输入，用于约束字数和断句。"
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def load(self, 歌词文件, 保留时间戳=False):
+        import os
+
+        import folder_paths
+
+        base = os.path.abspath(folder_paths.get_input_directory())
+        path = os.path.abspath(os.path.join(base, 歌词文件))
+        try:
+            inside = os.path.commonpath([base, path]) == base
+        except ValueError:
+            inside = False
+        if not inside:
+            raise RuntimeError(f"歌词路径 {歌词文件!r} 不在 ComfyUI/input 目录内。")
+        if not os.path.isfile(path):
+            raise RuntimeError(f"找不到歌词文件：{歌词文件!r}（请放在 ComfyUI/input 目录）")
+        raw = Path(path).read_bytes()
+        text = None
+        for encoding in ("utf-8-sig", "utf-8", "gbk"):
+            try:
+                text = raw.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            raise RuntimeError(f"歌词文件 {歌词文件!r} 不是 UTF-8 或 GBK 编码，无法读取。")
+        if 保留时间戳:
+            cleaned = text.strip()
+        else:
+            cleaned = "\n".join(content for _stamp, content in ace_lrc.parse_lrc(text))
+        return (cleaned.strip(),)
+
+
+class AceCoverLoadCaptionLyricsTxt:
+    """读取『风格 + 歌词』txt，拆成 caption / lyrics 两个字符串输出。
+
+    支持『带来源拼接文本』+ Save Text 存出的格式：
+        【1. 歌曲风格】
+        <caption>
+
+        【2. 歌词】
+        <lyrics>
+    也兼容无序号的【歌曲风格】/【歌词】，以及英文 Caption/Lyrics 标注。
+
+    既可以选文件/上传，也可以从『文本』输入口连一个 STRING：
+    连进来的内容若是文件路径就读取文件，否则直接当作文本解析。
+    """
+
+    _SECTION_RE = re.compile(r"^\s*【\s*(?:\d+\s*[.．、]\s*)?(.+?)\s*】\s*$")
+    _CAPTION_LABELS = {"歌曲风格", "风格", "曲风", "caption", "style", "歌曲风格描述"}
+    _LYRICS_LABELS = {"歌词", "参考歌词", "结构歌词", "lyrics", "lyric"}
+    _NO_FILE = "<不读取文件（走提示词优化器重新生成）>"
+
+    @staticmethod
+    def _list_caption_files() -> list[str]:
+        import os
+
+        import folder_paths
+
+        files: list[str] = []
+        for prefix, getter in (
+            ("output/", folder_paths.get_output_directory),
+            ("input/", folder_paths.get_input_directory),
+        ):
+            try:
+                base = getter()
+            except Exception:
+                continue
+            for root, _dirs, names in os.walk(base):
+                for name in names:
+                    if name.lower().endswith((".txt", ".md")):
+                        rel = os.path.relpath(os.path.join(root, name), base)
+                        files.append(prefix + rel.replace("\\", "/"))
+        return sorted(files)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        try:
+            files = cls._list_caption_files()
+        except Exception:
+            files = []
+        files = [cls._NO_FILE] + files
+        return {
+            "required": {
+                "文件": (
+                    files,
+                    {
+                        "tooltip": (
+                            "默认为『不读取文件』：已有文件=False，工作流会走『提示词优化器』重新生成。"
+                            "要复用已生成的风格与歌词时，再从 ComfyUI/output（也包含 input）选择"
+                            "含【1. 歌曲风格】/【2. 歌词】的 txt/md，或点『上传风格歌词文件』按钮上传。"
+                            "若『文本』输入口有连线，则以连线内容为准，本项被忽略。"
+                        )
+                    },
+                ),
+            },
+            "optional": {
+                "文本": (
+                    "STRING",
+                    {
+                        "forceInput": True,
+                        "tooltip": (
+                            "可接任意 STRING 输出：接文件路径则读取该 txt，接文本则直接按"
+                            "【歌曲风格】/【歌词】拆分；纯歌词文本会被当作 lyrics、caption 留空。"
+                        ),
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "BOOLEAN", "STRING")
+    RETURN_NAMES = ("caption", "lyrics", "已有文件", "文本")
+    FUNCTION = "load"
+    CATEGORY = "ace tools"
+    DESCRIPTION = (
+        "加载一个『风格 + 歌词』txt 文件（如 output/ACE-cover-lrc-_00002.txt），"
+        "按【1. 歌曲风格】/【2. 歌词】拆成 caption 与 lyrics；"
+        "『已有文件』输出可用于 easy ifElse 路由：为真时跳过 LLM 生成组，"
+        "直接复用已生成的风格与歌词。默认选『不读取文件』（已有文件=False），"
+        "工作流会走『提示词优化器』重新生成；也可从『文本』输入口连入文件路径或文本内容。"
+    )
+
+    @classmethod
+    def parse(cls, text: str, allow_plain: bool = False) -> tuple[str, str]:
+        caption: list[str] = []
+        lyrics: list[str] = []
+        current: list[str] | None = None
+        for line in text.splitlines():
+            match = cls._SECTION_RE.match(line)
+            if match:
+                label = match.group(1).strip().lower()
+                if label in cls._CAPTION_LABELS:
+                    current = caption
+                elif label in cls._LYRICS_LABELS:
+                    current = lyrics
+                else:
+                    current = None
+                continue
+            if current is not None:
+                current.append(line)
+        cap = "\n".join(caption).strip()
+        lyr = "\n".join(lyrics).strip()
+        if not cap and not lyr:
+            if allow_plain and text.strip():
+                return "", text.strip()
+            raise RuntimeError(
+                "没有读到【歌曲风格】/【歌词】段落；请确认文件形如：\n"
+                "【1. 歌曲风格】\n<风格描述>\n\n【2. 歌词】\n<歌词>"
+            )
+        return cap, lyr
+
+    @staticmethod
+    def read_text_file(name: str) -> str:
+        import folder_paths
+
+        name = str(name or "").strip()
+        if not name:
+            raise RuntimeError("请先选择一个『风格+歌词』txt 文件。")
+        if name.startswith("output/"):
+            base = Path(folder_paths.get_output_directory())
+            rel = name[len("output/") :]
+        elif name.startswith("input/"):
+            base = Path(folder_paths.get_input_directory())
+            rel = name[len("input/") :]
+        else:
+            base = Path(folder_paths.get_output_directory())
+            rel = name
+        path = (base / rel).resolve()
+        try:
+            path.relative_to(base.resolve())
+        except ValueError:
+            raise RuntimeError(f"文件路径不合法：{name!r}")
+        if not path.is_file():
+            raise RuntimeError(f"找不到文件：{path}（请重新选择或上传）")
+        for encoding in ("utf-8-sig", "utf-8", "gbk"):
+            try:
+                return path.read_text(encoding=encoding)
+            except UnicodeDecodeError:
+                continue
+        raise RuntimeError(f"文件 {name!r} 不是 UTF-8 或 GBK 编码，无法读取。")
+
+    def load(self, 文件, 文本=None):
+        selected = str(文件 or "").strip()
+        if selected == self._NO_FILE or selected.startswith("<把『风格+歌词』"):
+            # Explicit "no file" (also the old empty-list placeholder): route to
+            # the prompt optimizer instead of a stale saved file.
+            return "", "", False, ""
+        if 文本 is not None and str(文本).strip():
+            value = str(文本).strip()
+            looks_like_path = (
+                "/" in value
+                or "\\" in value
+                or value.lower().endswith((".txt", ".md", ".lrc"))
+                or Path(value).is_file()
+            )
+            if looks_like_path:
+                try:
+                    text = self.read_text_file(value)
+                    cap, lyr = self.parse(text)
+                    return cap, lyr, True, text
+                except RuntimeError:
+                    # It looked like a path but isn't readable; treat it as text.
+                    pass
+            cap, lyr = self.parse(value, allow_plain=True)
+            return cap, lyr, True, value
+        try:
+            text = self.read_text_file(文件)
+            cap, lyr = self.parse(text)
+        except RuntimeError:
+            # No usable saved file: let the workflow fall back to generating one.
+            return "", "", False, ""
+        return cap, lyr, True, text
+
+
+class AceCoverLrcToStructuredLyrics:
+    """Add [Verse]/[Chorus] tags to a timestamp-only LRC using the ABC structure."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "lrc歌词": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "tooltip": "原始LRC文本（含 [mm:ss.xx] 时间轴）。可接『ACE翻唱：读取歌词TXT』并打开『保留时间戳』。",
+                    },
+                ),
+            },
+            "optional": {
+                "原曲结构": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": False,
+                        "tooltip": "接『ACE翻唱：MP3转ABC与plan』的 caption 输出即可：里面含『原曲结构（由ABC提取）：intro 2小节 / verse 4小节 ...』。留空则按LRC静音间隔粗分。",
+                    },
+                ),
+                "bpm": ("INT", {"default": 0, "min": 0, "max": 300, "step": 1,
+                                "advanced": True, "tooltip": "从ABC解析出的速度；>0时按小节时长精确切分。可接转谱节点的 bpm 输出（INT）。"}),
+                "拍号": ("INT", {"default": 4, "min": 1, "max": 16, "step": 1,
+                               "advanced": True, "tooltip": "每小节拍数，一般用4；可接转谱节点的 timesignature 输出。"}),
+                "音频时长秒": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 600.0, "step": 1.0,
+                                   "advanced": True, "tooltip": "bpm=0时按比例分配段落时长；可接转谱节点的 duration 输出。"}),
+                "严格约束原歌词": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": (
+                            "开启（默认）：提示词优化器会逐字保留这份结构歌词，段落/行数/字数完全一致，"
+                            "不允许加词改词；关闭：只把原歌词当主题/情绪参考，可自由改写。"
+                            "把本节点的『严格约束』输出接到提示词合成器的同名输入即可生效。"
+                        ),
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
+    RETURN_NAMES = ("结构歌词", "分段明细", "严格约束")
+    FUNCTION = "convert"
+    CATEGORY = "ace tools"
+    DESCRIPTION = (
+        "下载来的LRC通常只有时间轴没有段落标签。本节点利用ABC转谱得到的段落/小节数与BPM，"
+        "按时间戳把每句歌词归到对应段落，输出带 [Verse]/[Chorus] 标签、可直接喂给 ACE 提示词合成器的 txt。"
+        "『严格约束』输出随开关切换，接到提示词合成器的同名输入即可控制是否逐字保留这份歌词。"
+    )
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def convert(self, lrc歌词, 原曲结构="", bpm=0, 拍号=4, 音频时长秒=0.0, 严格约束原歌词=True):
+        tagged = ace_lrc.lrc_to_structured_lyrics(
+            lrc歌词,
+            structure=原曲结构,
+            bpm=float(bpm or 0),
+            meter=int(拍号 or 4),
+            duration=float(音频时长秒 or 0),
+        )
+        if not tagged:
+            raise RuntimeError("没有从LRC中读到带时间戳的歌词，请检查输入是否形如 [00:12.34]歌词。")
+        debug = ace_lrc.structure_debug(
+            lrc歌词,
+            原曲结构,
+            bpm=float(bpm or 0),
+            meter=int(拍号 or 4),
+            duration=float(音频时长秒 or 0),
+        )
+        return (tagged, debug, 严格约束原歌词 is not False)
+
+
 NODE_CLASS_MAPPINGS = {
     "YuE2PromptComposer": YuE2PromptComposer,
+    "AceCoverAudioToScorePlan": AceCoverAudioToScorePlan,
+    "AceCoverLoadLyricsTxt": AceCoverLoadLyricsTxt,
+    "AceCoverLoadCaptionLyricsTxt": AceCoverLoadCaptionLyricsTxt,
+    "AceCoverLrcToStructuredLyrics": AceCoverLrcToStructuredLyrics,
     "YuE2LlamaParams": YuE2LlamaParams,
     "AceMusicPromptComposer": AceMusicPromptComposer,
     "AceLlamaParams": AceLlamaParams,
@@ -601,4 +1234,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "AceMusicPromptComposer": "ACE 提示词合成器",
     "AceLlamaParams": "ACE LLAMA参数",
     "TextJoinWithSource": "带来源拼接文本",
+    "AceCoverAudioToScorePlan": "ACE翻唱：MP3转ABC与plan",
+    "AceCoverLoadLyricsTxt": "ACE翻唱：读取歌词TXT",
+    "AceCoverLoadCaptionLyricsTxt": "ACE翻唱：读取风格与歌词TXT",
+    "AceCoverLrcToStructuredLyrics": "ACE翻唱：LRC转结构歌词",
 }

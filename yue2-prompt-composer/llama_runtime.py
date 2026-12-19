@@ -55,6 +55,13 @@ string ::= "\"" char* "\""
 char ::= [^"\\] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
 hex ::= [0-9a-fA-F]
 ws ::= [ \t\r\n]*'''
+# Strict cover mode never asks the model for lyrics: it only generates the
+# Caption, and the original lyrics are copied verbatim from the input file.
+JSON_GRAMMAR_ACE_CAPTION = r'''root ::= "{" ws "\"Caption\":" ws string ws "}"
+string ::= "\"" char* "\""
+char ::= [^"\\] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
+hex ::= [0-9a-fA-F]
+ws ::= [ \t\r\n]*'''
 # Backwards compatible name used by the original YuE2 node.
 JSON_GRAMMAR = JSON_GRAMMAR_YUE2
 
@@ -402,6 +409,7 @@ class LlamaServer:
     def _start_python(self, timeout: float = 180.0) -> None:
         """Load llama_cpp.Llama in-process and serve the two endpoints we use."""
         import llama_cpp
+        from llama_cpp.llama_grammar import LlamaGrammar
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         server_holder: dict = {}
@@ -447,8 +455,12 @@ class LlamaServer:
                     # out of tokens before producing any JSON at all.
                     grammar = payload.get("grammar")
                     if grammar:
-                        kwargs["grammar"] = grammar
-                    if payload.get("json_mode"):
+                        # This llama_cpp version expects a LlamaGrammar object,
+                        # not a raw GBNF string (it reads ``grammar.grammar``).
+                        kwargs["grammar"] = LlamaGrammar.from_string(grammar)
+                    # A caller-supplied GBNF grammar must win over the generic
+                    # json_object grammar (which llama_cpp substitutes for it).
+                    if payload.get("json_mode") and not grammar:
                         kwargs["response_format"] = {"type": "json_object"}
                     result = self.server.llama.create_chat_completion(messages, **kwargs)
                     content = result["choices"][0]["message"].get("content") or ""
@@ -496,8 +508,21 @@ class LlamaServer:
             if httpd is not None:
                 httpd.shutdown()
                 httpd.server_close()
+                thread = getattr(self, "_server_thread", None)
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=5)
+                # Explicitly free llama.cpp's native model/context.  Relying on
+                # __del__ alone can leave VRAM occupied until a later GC pass.
+                llama = getattr(httpd, "llama", None)
+                if llama is not None and hasattr(llama, "close"):
+                    try:
+                        llama.close()
+                    except Exception:  # noqa: BLE001 - best effort cleanup
+                        pass
+                httpd.llama = None
                 self._httpd = None
             self.llama = None
+            self._server_thread = None
             self.process = None
             return
         if self.process is not None and self.process.poll() is None:
@@ -547,9 +572,11 @@ class LlamaServer:
             # the entire token budget on a preamble (llama-server honours both
             # fields; the python shim reads them above).
             "grammar": grammar or self.grammar,
-            "json_mode": True,
-            "response_format": {"type": "json_object"},
         }
+        # NOTE: do NOT send response_format=json_object here.  llama_cpp
+        # overwrites the supplied GBNF grammar with its generic JSON grammar
+        # whenever response_format is set, which lets the model return "{}"
+        # or placeholder strings like "..." and skip both required fields.
         response = self._request("POST", "/v1/chat/completions", payload)
         content = response["choices"][0]["message"].get("content") or ""
         return content.strip(), response.get("usage", {})
@@ -573,7 +600,13 @@ class ServerManager:
             if self._server is not None and self._key == key and self._server.is_running:
                 return self._server
             self.release()
-            server.start()
+            try:
+                server.start()
+            except Exception:
+                # start() may have already spawned llama-server or loaded the
+                # in-process model before timing out; never orphan it.
+                server.stop()
+                raise
             self._server = server
             self._key = key
             return server

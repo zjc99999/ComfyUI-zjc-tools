@@ -1,6 +1,6 @@
 # YuE2 提示词合成器（yue2-prompt-composer）
 
-一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；新增 **ACE 提示词合成器** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**。两者复用同一套运行时、互不覆盖，可同时放在画布上。
+一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。三者复用同一套运行时、互不覆盖，可同时放在画布上。
 
 本项目是 [ComfyUI-zjc-tools](https://github.com/zjc99999/ComfyUI-zjc-tools) 自研工具集的一部分，作为**顶层文件夹** `yue2-prompt-composer/` 存放。
 
@@ -132,9 +132,11 @@ llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`yue2 tools
 校验失败以更高 temperature 重试；仍失败抛可读错误。**容错 JSON 解析**：uncensored / heretic 类模型偶尔输出真实换行、thinking 前言或中文引号，`extract_json` 已支持去代码围栏、剥前言、控制字符转义、字段兜底抓取。失败时错误信息带模型原始输出片段，日志打印完整原文（`[YuE2提示词] 模型原始输出`）。
 
 **思考型模型（Qwen3.x / DeepSeek-R1 等）的兼容**：这类模型默认会先输出一大段 `Here's a thinking process:` 推理，把 `max_tokens` 绝大部分甚至全部吃光，导致根本没生成 JSON（典型报错：`模型输出不是合法 JSON`，原始输出片段全是推理文字且中途截断）。节点已从三方面根治：
-1. **GBNF 语法约束**：请求里带一段 JSON grammar（`llama-server` 用 `grammar` 字段、进程内 python 模式用 `create_chat_completion(grammar=...)`），强制模型第一个 token 就是 `{`，先产出 `{"style":..., "lyrics":...}` 再无余力推理；同时带 `response_format={"type":"json_object"}`。
+1. **GBNF 语法约束**：请求里带一段 JSON grammar（`llama-server` 用 `grammar` 字段、进程内 python 模式用 `create_chat_completion(grammar=...)`），强制模型第一个 token 就是 `{`，先产出 `{"style":..., "lyrics":...}` 再无余力推理。
 2. **system prompt 明确禁止推理**：要求第一个字符是 `{`、最后一个是 `}`，不许输出思考/说明文字。
 3. **默认 `max_tokens` 提到 4096**（上限 16384），思考型模型更保险；旧工作流里设成 2048 也没问题，因为语法约束已保证 JSON 优先。
+
+**不要混用 `response_format`**：进程内 `llama_cpp` 一旦收到 `response_format={"type":"json_object"}`，会用通用 JSON grammar 覆盖我们传入的 GBNF，导致模型漏字段或输出 `...` 占位符（典型报错：`Caption/Lyrics 不能只写省略号/占位符`）。因此 `chat()` 不再发送 `response_format`；HTTP shim 里也只在**没有**自定义 grammar 时才补这个字段。进程内模式还会把 GBNF 字符串先包成 `LlamaGrammar.from_string(...)`，否则该版本 llama_cpp 会报 `'str' object has no attribute 'grammar'`。
 
 `llama-server` 模式与进程内 `llama_cpp` 模式（8189 这种没装 qwen-h3-prompt 的实例）都走同一套约束，行为一致。
 
@@ -148,7 +150,7 @@ llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`yue2 tools
 | --- | --- |
 | 歌曲创作 | 自由英文 Caption + 带结构标签歌词；ACE 自己生成 plan/abc |
 | 纯音乐 | Caption 只描述器乐；Lyrics 只保留结构标签（ACE 内部转成 `[Instrumental]`） |
-| 翻唱 | 只生成风格与对齐原曲的歌词；abc/plan 由翻唱工作流节点 19/20 从参考音频转谱提供 |
+| 翻唱 | 只生成风格与对齐原曲的歌词；abc/plan 由「ACE翻唱：MP3转ABC与plan」从参考音频转谱提供（见第九节） |
 
 与 YuE2 节点的关键差异：
 
@@ -157,20 +159,29 @@ llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`yue2 tools
 - Lyrics：`[...]` 结构标签独占行即可，接受描述性标签；空字符串表示纯音乐；`Caption + Lyrics ≤ 4096` 字符。
 - 歌词语言下拉覆盖 ACE 官方 30 种语言：选择后写入 Caption 并约束 Lyrics；`跟随思路` 则由总体思路决定。
 - 目标时长 10–600 秒，第三路回传 `FLOAT`，可直连 ACE 的 `Maximum duration`。
-- 不输出 plan/abc：基础生成节点会自行生成；翻唱场景请用外部转谱节点。
+- 不输出 plan/abc：基础生成节点会自行生成；翻唱场景请用第九节的转谱节点。
 
 模板在 `templates_ace/`；校验失败同样自动重试，结束后强制卸载 LLM 释放显存。可选 **ACE LLAMA参数** 节点与 YuE2 版字段完全一致。适配边界与校验规则见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
+
+**翻唱的严格 / 宽松模式**（`AceMusicPromptComposer` 可选输入）：
+
+- `参考歌词`：粘贴原歌词 txt，或接 `ACE翻唱：读取歌词TXT` / `ACE翻唱：读取风格与歌词TXT` / `ACE翻唱：LRC转结构歌词` 的输出。
+- `严格约束原歌词`（BOOLEAN，默认 `True`）：
+  - **开启（严格模式）**：LLM **只生成 Caption**（专用 caption-only grammar，输出 `{"Caption": "..."}`），`Lyrics` 直接逐字取自 `参考歌词`，模型完全无法加词、改词、删词；这是解决「试听时有莫名其妙加的词、改的词」的确定性方案。此时 `总体思路` 不再把原歌词喂给模型，避免浪费上下文。
+  - **关闭（宽松模式）**：LLM 同时生成 Caption 与 Lyrics，`参考歌词` 只作为主题/情绪参考；字数、断句、段落不强制对齐。
 
 节点菜单分类：YuE2 两个节点在 `yue2 tools`，ACE 两个节点在 `ace tools`；这个分类只影响 ComfyUI 菜单/搜索的分组显示，不影响工作流按类名引用节点。
 
 **开发验证**：仓库根目录的 `_ace_smoke_test.py` 用桩模块绕过 ComfyUI 依赖，覆盖节点注册、双 grammar 分离、语言注入、纯音乐标签过滤、4096 字符上限、旧键兼容以及 YuE2 回归。执行：
 
 ```powershell
-python -m py_compile composer.py llama_runtime.py nodes.py __init__.py
+python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_cover_audio.py ace_lrc.py
 python _ace_smoke_test.py
+python _ace_cover_audio_test.py
+python _ace_lrc_test.py
 ```
 
-输出 `ACE adapter smoke test: PASS` 即表示通过与原 YuE2 节点的兼容性检查。
+输出 `ACE adapter smoke test: PASS`、`ACE cover audio helper test: PASS`、`LRC structure test: PASS` 即表示 ACE 适配、ABC/plan 与 LRC 结构切分均通过。
 
 ---
 
@@ -179,8 +190,8 @@ python _ace_smoke_test.py
 ComfyUI 内置只有 **Concatenate Text**（两段 + 分隔符）和 **Save Text**（写文件），没有「按数量拼接多段并自动标注来源」的节点。本插件新增 **带来源拼接文本**（`TextJoinWithSource`），放在 `text` 分类：
 
 - `拼接数量`：1–16，只取前 N 个 `文本` 输入，后面的忽略。
-- `来源标注`：多行，每行一个来源名，依次对应 `文本1`、`文本2`……；空行或行数不足时自动填 `来源 N`。
-- `文本1`…`文本16`：可连线的字符串输入（多行）。
+- `来源标注`：单行输入，用 `|` 分隔多个来源名（也兼容旧版的换行、`;`、`；`、`、`），依次对应 `文本1`、`文本2`……；某项为空或数量不足时自动填 `来源 N`。默认值 `歌曲风格|歌词` 就是给第一段标「歌曲风格」、第二段标「歌词」。
+- `文本1`…`文本16`：可连线的字符串输入（多行）。这些文本框默认压到两行高度，鼠标拖文本框下沿可拉高/缩回；改 `拼接数量` 时节点高度会跟着收缩。
 - `段落间空行`（默认开）：段间 `\\n\\n`，关闭则 `\\n`。
 - `包含序号`（默认关）：在标注前加 `1. ` 这样的序号。
 
@@ -196,23 +207,123 @@ ComfyUI 内置只有 **Concatenate Text**（两段 + 分隔符）和 **Save Text
 <文本2>
 ```
 
-ACE 工作流用法：`AceMusicPromptComposer.Caption` → `文本1`，`Lyrics` → `文本2`，`拼接数量=2`，`来源标注` 填 `歌曲风格` 换行 `歌词`；输出连到内置 **Save Text** 节点即可保存为 `.txt` / `.md`。冒烟测试已覆盖该输出格式。
+ACE 工作流用法：`AceMusicPromptComposer.Caption` → `文本1`，`Lyrics` → `文本2`，`拼接数量=2`，`来源标注` 填 `歌曲风格|歌词`；输出连到内置 **Save Text** 节点即可保存为 `.txt` / `.md`。冒烟测试已覆盖该输出格式。
 
 ---
 
-## 九、目录结构
+## 九、ACE 翻唱：MP3 转 ABC 与 plan（新增）
+
+ComfyUI 内置 **SheetSage2AudioToABC** 只能把音频转成 ABC，没有音频直接生成翻唱 plan 的节点；翻唱工作流节点 19/20 原来要手工粘贴 abc/plan。新增 **ACE翻唱：MP3转ABC与plan**（`AceCoverAudioToScorePlan`）一次完成两步，输出直接对接 **TextEncodeAceMusicFlash** 的 `abc` / `plan` 输入。
+
+### 使用前准备
+
+1. 下载 SheetSage2 音频编码器（约 1.39 GB）：
+   `https://huggingface.co/Comfy-Org/YuE2/resolve/main/audio_encoders/sheetsage2_bf16.safetensors`
+2. 放到 `ComfyUI/models/audio_encoders/`（没有就新建），重启 ComfyUI。许可为 CC BY-NC 4.0，仅限非商业使用。
+3. 节点里 `音频编码器` 下拉会自动列出该目录中的文件；选到非 SheetSage2 编码器会直接报错，不会误用 MERT。
+
+### 输入 / 输出
+
+- `audio`：接 **LoadAudio** 的 AUDIO 输出，MP3/WAV 均可（LoadAudio 会解码为 32-bit float）。
+- `音频编码器`：选 `sheetsage2_bf16.safetensors`。
+- `caption`：风格/思路描述；留空时自动根据调性、速度、拍号生成兜底描述。**无论是否填写，都会自动追加从 ABC 提取出的 `原曲结构（由ABC提取）：…小节`，供 LLM 对齐歌词段落。**
+- `mode`：`full` = 旋律+和弦（更贴近原曲）；`melody` = 仅旋律（伴奏自由度更高，对应 ComfyUI 内置节点的 `melody`）。
+- 输出：`abc`、`plan`、`duration`、`bpm`、`keyscale`、`timesignature`、`caption`。其中 `bpm/keyscale/timesignature` 从 ABC 头自动解析；`caption` 额外包含 ABC 段落结构（如 `intro 2小节 / verse 4小节 / chorus 4小节`）。
+
+### 工作流接法
+
+```
+LoadAudio ──AUDIO──> AceCoverAudioToScorePlan
+                         ├── abc ──> TextEncodeAceMusicFlash.abc
+                         ├── plan ──> TextEncodeAceMusicFlash.plan
+                         ├── caption ──> ACE 提示词合成器.思路（可选，供改写歌词）
+                         └── duration ──> 目标时长
+```
+
+`plan` 是 ACE 期望的 YAML 映射，形如：
+
+```yaml
+caption: "cover of a A♭ major song at 62 BPM in 4/4 time, following the transcribed melody and chords, 15.0 seconds long；原曲结构（由ABC提取）：intro 2小节 / verse 4小节 / chorus 4小节 / outro 2小节；歌词必须严格按此结构，段落数、每段句数与小节数对齐，不要自由加段或改长度。"
+bpm: 62
+keyscale: A♭ major
+timesignature: 4
+duration: 205.42
+```
+
+### 输出项怎么接（逐项说明）
+
+节点共有 7 个输出；`ACE Music Flash Generate Music`（`TextEncodeAceMusicFlash`）的实际输入名是 `caption`、`lyrics`、`duration`、`plan_mode`、`plan`、`abc`、`use_abc`。
+
+| 本节点输出 | 含义 | 建议接法 |
+| --- | --- | --- |
+| `abc` | SheetSage2 转出的 ABC 乐谱，两声部 + 和弦 + 段落标记 | → `TextEncodeAceMusicFlash.abc`；`use_abc`（generate missing ABC）保持 `false` |
+| `plan` | 从 ABC 头生成的 YAML：caption/bpm/keyscale/timesignature/duration | → `TextEncodeAceMusicFlash` 的 `plan` 输入；先把 `plan_mode` 切到 **`use supplied plan`**，`plan` 输入框才会出现 |
+| `duration` | 音频实际秒数（采样数 ÷ 采样率） | → `TextEncodeAceMusicFlash.duration`，同时 → `Empty ACE Music Flash Latent Audio.seconds` |
+| `bpm` | 从 `Q:1/4=62` 解析出的速度 | 已写进 `plan`。当前 ACE 节点没有独立的 bpm 输入，这一路仅用于核对/保存文本 |
+| `keyscale` | 从 `K:Ab` 解析出的调性，如 `A♭ major` | 已写进 `plan`，同上仅用于核对/保存 |
+| `timesignature` | 从 `M:4/4` 解析出的分子，如 `4` | 已写进 `plan`，同上仅用于核对/保存 |
+| `caption` | 风格描述 + `原曲结构（由ABC提取）`，含调性/速度/拍号/段落小节数 | 推荐 → `ACE 提示词合成器.思路`（制作类型=翻唱），让 LLM 按结构改写成正式 Caption 并生成歌词；也可直接 → `TextEncodeAceMusicFlash.caption` |
+
+> `plan_mode=generate` 时 ACE 会自己生成 plan，此时你接进去的 `plan` 会被忽略；翻唱务必选 `use supplied plan`。
+> `bpm/keyscale/timesignature` 输出的是**解析结果**，方便核对转谱是否正确，并不是必须连的线。
+
+### 歌词要不要和原曲一致？能不能让大模型生成？
+
+**要，但“一致”指的是结构一致，不一定是字面一致。** ACE 的 `lyrics` 输入会把歌词按 `[Verse]` / `[Chorus]` 等结构标签对齐到 ABC 的段落上；如果段落数、每段行数、每句音节数与原曲差太多，就会“唱不下”或串行。
+
+- **让大模型生成**：可以。用现有的 **ACE 提示词合成器**（`AceMusicPromptComposer`），制作类型选 `翻唱`，把本节点的 `caption` 输出接到它的 `思路`；其中 `原曲结构（由ABC提取）` 是硬约束，模板 `templates_ace/翻唱.md` 会强制歌词保持相同的段落顺序、每段行数与音节数。再把它的 `Lyrics` → `TextEncodeAceMusicFlash.lyrics`，`Caption` → `TextEncodeAceMusicFlash.caption`（想用本节点的兜底 caption 也可以）。
+- **想要和原歌词一样的字数/断句（但换个词）**：把 **ACE 提示词合成器** 的 `严格约束原歌词` 设为 `False`（宽松模式），并给 `参考歌词` 接一段原歌词 txt。宽松模式下原歌词只作主题/情绪参考，字数、断句、段落不强制对齐。
+- **想要原曲原词（逐字不改）**：开启 **ACE 提示词合成器** 的 `严格约束原歌词`（默认 `True`），并给 `参考歌词` 接原歌词 txt（带 `[Verse]` / `[Chorus]` 结构标签）。此时 LLM 只生成 Caption，歌词**逐字取自原文件**，不会再出现加词/改词；听到多余的词通常就是没开严格模式或没接 `参考歌词`。
+- **只有听歌软件下载的 LRC（只有时间轴，没有 `[Verse]` 标签）**：用新增节点 **ACE翻唱：LRC转结构歌词**（`AceCoverLrcToStructuredLyrics`）。它利用 ABC 转谱给出的段落/小节数和 BPM，按时间戳把每句歌词归到对应段落，自动补上 `[Verse]` / `[Chorus]` 等标签，输出可直接接到提示词合成器的 `参考歌词`。`读取歌词TXT` 节点同时支持 `.txt` 和 `.lrc`（含 GBK 编码），并会自动过滤 LRC 里的作词/作曲/发行/版权声明等占位行。
+  - 接法：`读取歌词TXT` 打开 `保留时间戳` → `LRC转结构歌词.lrc歌词`；`MP3转ABC与plan` 的 `caption` → `原曲结构`，`bpm` → `bpm`，`timesignature` → `拍号`，`duration` → `音频时长秒`；`结构歌词` → `ACE提示词合成器.参考歌词`。
+  - 原理：`bpm=60`、4/4 时每小节 4 秒；若结构是 `intro 2小节 / verse 4小节 / chorus 4小节`，则 0–8s 为 Intro、8–24s 为 Verse、24–40s 为 Chorus，LRC 第 8 秒那句就落进 Verse。没有 ABC 结构时，节点会按 LRC 相邻行的时间间隔（长静音）粗分段并交替标 Verse/Chorus，效果弱一些但可用。
+  - 注意：LRC 中的 `前奏/间奏/尾奏/纯音乐` 占位行会被自动忽略；若一首歌有多段同名 Verse，节点按 ABC 的段落顺序依次分配，不会合并。
+- **两者都不做、只靠模型自由写**：模型会自己编一整首，段落数和每句字数容易和原曲对不上，正是之前“唱不下/对不上”的原因；翻唱请务必接 `思路`（结构）和/或 `参考歌词`（字数断句）。
+
+简言之：**结构对齐交给 ABC 转谱，原文字交给歌词文件（严格模式逐字保留）**。你现在的 15 秒片段若只是测试，直接用「本节点 caption → 翻唱提示词合成器 → Lyrics」就能跑通。
+
+内置转录模型用完立即释放并清空显存，避免长工作流爆显存。`abc`/`plan` 为纯文本，可直接保存或继续编辑。
+
+### 文件读取、上传与路由（避免重复生成风格/歌词）
+
+翻唱工作流常需要「已经有生成好的风格和歌词文件时，跳过提示词优化器」。新增两个读取节点与一个路由：
+
+- **ACE翻唱：读取歌词TXT**（`AceCoverLoadLyricsTxt`）：`歌词文件` 下拉列出 `ComfyUI/input` 下的 `.txt`/`.lrc`，节点上有 **「上传」按钮**可直接上传歌词文件到 `input/ace_lyrics/` 并自动选中；`保留时间戳` 默认关闭（自动去 LRC 时间戳）。输出 `参考歌词`。
+- **ACE翻唱：读取风格与歌词TXT**（`AceCoverLoadCaptionLyricsTxt`）：`文件` 下拉列出 `ComfyUI/output` 与 `ComfyUI/input` 下的 `.txt`/`.md`，同样有 **「上传」按钮**，上传到 `input/ace_caption_lyrics/` 并自动选中。按 `【1. 歌曲风格】` / `【2. 歌词】` 标注自动拆成 `caption` + `lyrics`；也接受英文 `Caption` / `Lyrics` 标注或纯歌词文本。额外输出 `已有文件`（BOOLEAN）与 `文本`，用于路由判断。
+- 路由接法：该节点的 `已有文件` → `easy ifElse`（或任意条件节点）的 `boolean` 输入；`True` 分支直接用读到的 `caption`/`lyrics` 进 **带来源拼接文本** → 保存 `.txt`；`False` 分支走提示词优化器重新生成。`文件` 的默认值是 `<不读取文件（走提示词优化器重新生成）>`，此时 `已有文件=False`，不会误读到某个文件。
+- **ACE翻唱：LRC转结构歌词**（`AceCoverLrcToStructuredLyrics`）新增 `严格约束原歌词` 开关（默认 `True`），输出 `严格约束`，接到 **ACE 提示词合成器** 的同名输入即可整条链路统一严格/宽松。
+
+### 验证
+
+```powershell
+python -m py_compile ace_cover_audio.py ace_lrc.py nodes.py composer.py llama_runtime.py
+python _ace_cover_audio_test.py
+python _ace_lrc_test.py
+python _ace_smoke_test.py
+```
+
+三项测试都输出 `PASS` 即表示 ABC 头解析、plan 拼装、LRC 结构切分和节点注册均正常。
+
+---
+
+## 十、目录结构
 
 ```
 yue2-prompt-composer/
 ├── __init__.py               ComfyUI 节点注册入口
-├── nodes.py                  节点定义（YuE2 两个 + ACE 两个 + 文本拼接一个）
+├── nodes.py                  节点定义（YuE2 两个 + ACE 两个 + 文本拼接 + ACE翻唱转谱 + 两个文件读取 + LRC转结构歌词）
 ├── web/text_join.js          前端扩展：按拼接数量隐藏多余文本框
+├── web/ace_cover_lyrics_upload.js  前端扩展：两个读取节点的「上传」按钮
 ├── llama_runtime.py          llama.cpp / llama_cpp 运行时、双 grammar、模型注册表扫描、进程管理
 ├── composer.py               prompt 构造、JSON 解析、YuE2/ACE 双格式校验
+├── ace_cover_audio.py        MP3→ABC 的头部解析与 ACE plan(YAML) 拼装纯函数
+├── ace_lrc.py                LRC 时间轴解析、按 ABC 结构补 [Verse]/[Chorus] 标签
 ├── README.md                 本文档
 ├── INSTALL.md                安装与更新说明
 ├── ACE_ADAPTER.md            ACE 适配契约、边界与验证说明
 ├── _ace_smoke_test.py        ACE 适配冒烟测试（离线，不需要 ComfyUI）
+├── _ace_cover_audio_test.py  ABC 头解析与 plan 拼装单元测试（离线）
+├── _ace_lrc_test.py          LRC 解析、ABC 结构切分与无结构回退测试（离线）
 ├── model_paths.json          额外 GGUF 目录/文件配置
 ├── llama_server_config.json  自定义 llama-server.exe 路径配置
 ├── .gitignore

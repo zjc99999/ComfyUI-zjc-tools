@@ -1,0 +1,208 @@
+"""Turn timestamp-only LRC lyrics into ACE section-tagged lyrics.
+
+Downloaded .lrc files contain time labels but no [Verse]/[Chorus] markers.
+SheetSage2 already gives us the song's section sequence and bar counts, so we
+can map each timed lyric line onto the matching section by timestamp.
+"""
+from __future__ import annotations
+
+import re
+
+_LRC_LINE_RE = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
+_METADATA_RE = re.compile(r"^\[(ar|ti|al|by|offset|length|re|ve|au|la|tool)\s*:", re.I)
+_PLACEHOLDER_RE = re.compile(
+    r"^(前奏|间奏|尾奏|伴奏|纯音乐|音乐|过门|music|instrumental|intro|outro)$", re.I
+)
+_CREDIT_KEYWORDS = (
+    "Lyricist", "Composer", "Arranger", "Mixing", "Master tape", "Publicity",
+    "co ordination", "Planning", "Marketing", "Director", "Publisher",
+    "OP：", "OP:", "SP：", "SP:", "未经著作权人", "版权所有", "作词", "作曲", "编曲", "混音", "母带",
+    "宣传", "统筹", "企划", "营销", "总监", "出品", "发行", "制作人",
+)
+_CREDIT_RE = re.compile(
+    r"^(?:.{0,40}(?:" + "|".join(re.escape(k) for k in _CREDIT_KEYWORDS) + r"))",
+    re.I,
+)
+_SECTION_ITEM_RE = re.compile(r"^(.+?)\s*(\d+)\s*小节$")
+_STRUCTURE_FIELD_RE = re.compile(r"原曲结构(?:（由ABC提取）)?\s*[：:]\s*(.+?)(?:[；;]|$)")
+
+_LABEL_MAP = {
+    "intro": "Intro",
+    "前奏": "Intro",
+    "verse": "Verse",
+    "主歌": "Verse",
+    "chorus": "Chorus",
+    "副歌": "Chorus",
+    "pre-chorus": "Pre-Chorus",
+    "prechorus": "Pre-Chorus",
+    "预副歌": "Pre-Chorus",
+    "bridge": "Bridge",
+    "桥段": "Bridge",
+    "outro": "Outro",
+    "尾奏": "Outro",
+    "inst": "Inst",
+    "instrumental": "Inst",
+    "间奏": "Inst",
+    "solo": "Inst",
+}
+
+
+def _to_seconds(match: re.Match) -> float:
+    minute = int(match.group(1))
+    second = int(match.group(2))
+    frac = match.group(3) or "0"
+    # LRC fractions are often hundredths; [mm:ss:ff] uses frames, treat as /100.
+    sub = float(frac) / (10 ** len(frac))
+    return minute * 60 + second + sub
+
+
+def parse_lrc(text: str) -> list[tuple[float, str]]:
+    """Return [(seconds, lyric_text)] sorted by time; metadata lines are dropped."""
+    entries: list[tuple[float, str]] = []
+    last_time = 0.0
+    for raw in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        if not line or _METADATA_RE.match(line):
+            continue
+        times = list(_LRC_LINE_RE.finditer(line))
+        if not times:
+            # Continuation line without a timestamp: append to the previous entry.
+            if entries:
+                prev_time, prev_text = entries[-1]
+                entries[-1] = (prev_time, (prev_text + " " + line).strip())
+            continue
+        content = _LRC_LINE_RE.sub("", line).strip()
+        if not content or _PLACEHOLDER_RE.match(content):
+            continue
+        # A line can carry several timestamps (repeated chorus); keep the first
+        # occurrence and let the user decide whether to duplicate it.
+        stamp = _to_seconds(times[0])
+        if _CREDIT_RE.match(content) or (stamp < 5.0 and " - " in content):
+            continue
+        last_time = stamp
+        entries.append((stamp, content))
+    entries.sort(key=lambda item: item[0])
+    return entries
+
+
+def parse_structure(structure: str) -> list[tuple[str, int]]:
+    """Parse 'intro 2小节 / verse 4小节' or a caption containing that field."""
+    text = str(structure or "").strip()
+    field = _STRUCTURE_FIELD_RE.search(text)
+    if field:
+        text = field.group(1)
+    out: list[tuple[str, int]] = []
+    for part in re.split(r"[/／]", text):
+        match = _SECTION_ITEM_RE.match(part.strip())
+        if not match:
+            continue
+        label, bars = match.group(1).strip(), int(match.group(2))
+        if bars > 0:
+            out.append((_normalize_label(label), bars))
+    return out
+
+
+def _normalize_label(label: str) -> str:
+    key = label.strip().lower()
+    if key in _LABEL_MAP:
+        return _LABEL_MAP[key]
+    # Keep unknown ASCII labels readable, e.g. "Verse 2" -> "Verse 2".
+    return label.strip()[:32] or "Verse"
+
+
+def _fallback_blocks(entries: list[tuple[float, str]]) -> list[tuple[str, int]]:
+    """When no ABC structure is available, split on long silences."""
+    if not entries:
+        return []
+    gaps = [
+        entries[i][0] - entries[i - 1][0]
+        for i in range(1, len(entries))
+        if entries[i][0] > entries[i - 1][0]
+    ]
+    median = sorted(gaps)[len(gaps) // 2] if gaps else 1.0
+    threshold = max(3.0, median * 2.2)
+    blocks: list[tuple[str, int]] = []
+    count = 1
+    for index, (stamp, _text) in enumerate(entries):
+        if index == 0 or stamp - entries[index - 1][0] >= threshold:
+            blocks.append([f"Verse {count}" if count % 2 else f"Chorus {count // 2}", 0])
+            count += 1
+        blocks[-1][1] += 1
+    return [(label, size) for label, size in blocks]
+
+
+def lrc_to_structured_lyrics(
+    lrc_text: str,
+    structure: str = "",
+    bpm: float = 0,
+    meter: int = 4,
+    duration: float = 0,
+) -> str:
+    """Produce ACE-ready lyrics with [Section] tags from a timestamp-only LRC."""
+    entries = parse_lrc(lrc_text)
+    if not entries:
+        return ""
+
+    sections = parse_structure(structure)
+    if not sections:
+        sections = _fallback_blocks(entries)
+        # Fallback counts are lines, not bars; bpm timing does not apply.
+        bpm = 0
+
+    total_bars = sum(bars for _label, bars in sections)
+    if total_bars <= 0:
+        return ""
+
+    last_stamp = entries[-1][0]
+    if bpm and bpm > 0:
+        bar_seconds = 60.0 / float(bpm) * (int(meter) if meter > 0 else 4)
+        timeline: list[tuple[str, float, float]] = []
+        cursor = 0.0
+        for label, bars in sections:
+            end = cursor + bars * bar_seconds
+            timeline.append((label, cursor, end))
+            cursor = end
+    else:
+        total_seconds = float(duration) if duration and duration > 0 else last_stamp + 2.0
+        timeline = []
+        cursor = 0.0
+        for label, bars in sections:
+            end = cursor + (bars / total_bars) * total_seconds
+            timeline.append((label, cursor, end))
+            cursor = end
+
+    buckets: dict[str, list[str]] = {}
+    for stamp, text in entries:
+        for label, start, end in timeline:
+            if start <= stamp < end or (stamp >= timeline[-1][1] and label == timeline[-1][0]):
+                buckets.setdefault(label, []).append(text)
+                break
+
+    blocks = []
+    for label, _start, _end in timeline:
+        lines = buckets.get(label)
+        if not lines:
+            continue
+        blocks.append(f"[{label}]\n" + "\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def structure_debug(lrc_text: str, structure: str, bpm: float = 0, meter: int = 4, duration: float = 0) -> str:
+    """Human-readable section -> time-range -> line-count report."""
+    entries = parse_lrc(lrc_text)
+    sections = parse_structure(structure)
+    if not sections:
+        sections = _fallback_blocks(entries)
+    total_bars = sum(bars for _label, bars in sections) or 1
+    total_seconds = float(duration) if duration and duration > 0 else (entries[-1][0] + 2.0 if entries else 0.0)
+    lines = []
+    cursor = 0.0
+    for label, bars in sections:
+        if bpm and bpm > 0:
+            end = cursor + bars * 60.0 / float(bpm) * (meter if meter > 0 else 4)
+        else:
+            end = cursor + bars / total_bars * total_seconds
+        count = sum(1 for stamp, _text in entries if cursor <= stamp < end)
+        lines.append(f"{label}: {cursor:.1f}s-{end:.1f}s, {count}句")
+        cursor = end
+    return "\n".join(lines)

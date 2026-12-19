@@ -4,3 +4,11 @@ __pycache__/
 *.bak
 .DS_Store
 Thumbs.db
+
+# Local runtime logs / debug dumps
+ace_prompt_debug.log
+llama_server.log
+
+# Local one-off diagnostics (hard-coded paths/ports)
+_diag_api.py
+_patch_wf.py
