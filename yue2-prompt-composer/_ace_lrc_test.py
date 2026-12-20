@@ -1,3 +1,6 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ace_lrc import lrc_to_structured_lyrics, parse_lrc, parse_structure
 
 LRC = """[ti:测试歌曲]
@@ -29,8 +32,21 @@ assert "月光落在旧窗台上" in out
 verse_block = out.split("[Verse]")[1].split("[Chorus]")[0]
 assert len([line for line in verse_block.splitlines() if line.strip()]) == 4, verse_block
 
-# Fallback without structure: gaps > threshold create multiple blocks.
+# Fallback without structure: cannot confirm structure -> plain lyrics, no guessed tags.
 out2 = lrc_to_structured_lyrics(LRC, "", bpm=0, meter=4, duration=40)
-assert "[Verse" in out2 or "[Chorus" in out2, out2
+assert "[Verse" not in out2 and "[Chorus" not in out2, out2
+assert out2.splitlines() == [
+    "月光落在旧窗台上",
+    "风把往事吹得很轻",
+    "我数着那些年的温柔",
+    "一句晚安没说出口",
+    "街灯把影子拉得很长",
+    "回忆在胸口慢慢烫",
+], out2
+
+# Repeated section labels must stay separate (previously label-keyed buckets duplicated lines).
+out3 = lrc_to_structured_lyrics(LRC, structure, bpm=60, meter=4, duration=40)
+assert out3.count("月光落在旧窗台上") == 1, out3
+assert out3.count("[Verse]") == 1 and out3.count("[Chorus]") == 1, out3
 
 print("LRC structure test: PASS")

@@ -1,6 +1,8 @@
 # YuE2 提示词合成器（yue2-prompt-composer）
 
-一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。三者复用同一套运行时、互不覆盖，可同时放在画布上。
+一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器（Windows）** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。三者复用同一套运行时、互不覆盖，可同时放在画布上。
+
+> **平台标识**：**ACE 提示词合成器** 在当前发布版中标记为 **Windows 专用**（节点显示名：`ACE 提示词合成器（Windows）`）。它依赖 Windows 下的 `llama-server.exe`、`llama_server_config.json` 中的 Windows 路径、`model_paths.json` 中的 Windows 模型目录，以及 Qwen4 Strata 便携版的 PowerShell 启动器；直接把整个节点目录同步到 Ubuntu 会在查找引擎/模型时失败。内部节点类型 ID 仍是 `AceMusicPromptComposer`，已保存工作流不受改名影响。
 
 本项目是 [ComfyUI-zjc-tools](https://github.com/zjc99999/ComfyUI-zjc-tools) 自研工具集的一部分，作为**顶层文件夹** `yue2-prompt-composer/` 存放。
 
@@ -167,8 +169,8 @@ llama 启动参数收敛到一个独立节点 **YuE2 LLAMA参数**（`yue2 tools
 
 - `参考歌词`：粘贴原歌词 txt，或接 `ACE翻唱：读取歌词TXT` / `ACE翻唱：读取风格与歌词TXT` / `ACE翻唱：LRC转结构歌词` 的输出。
 - `严格约束原歌词`（BOOLEAN，默认 `True`）：
-  - **开启（严格模式）**：LLM **只生成 Caption**（专用 caption-only grammar，输出 `{"Caption": "..."}`），`Lyrics` 直接逐字取自 `参考歌词`，模型完全无法加词、改词、删词；这是解决「试听时有莫名其妙加的词、改的词」的确定性方案。此时 `总体思路` 不再把原歌词喂给模型，避免浪费上下文。
-  - **关闭（宽松模式）**：LLM 同时生成 Caption 与 Lyrics，`参考歌词` 只作为主题/情绪参考；字数、断句、段落不强制对齐。
+  - **开启（严格模式，默认）**：LLM 同时生成 Caption 与 Lyrics。若 `参考歌词` 含完整明确的 `[Verse]`/`[Chorus]` 等段落标签（原曲结构已确认），只把段落/句数/每句字数范围统计成“结构模板”喂给模型（不提供原词正文），要求段落标签、顺序、每段句数对齐并原创新词，每句字数落在允许范围（约 ±20%，至少 ±1 字）；若无法确认结构（纯歌词、无段落标签或无参考歌词），则要求模型不输出任何 `[...]` 结构标签，只输出纯歌词正文；有参考歌词时还必须保持相同句数且每句字数落在同一允许范围，句数/字数不满足会自动重试。`总体思路` 的“主题思想”是二创核心。
+  - **关闭（宽松模式）**：LLM 同时生成 Caption 与 Lyrics，`参考歌词` 正文作为参考发给模型，字数、断句、段落不强制对齐。
 
 节点菜单分类：YuE2 两个节点在 `yue2 tools`，ACE 两个节点在 `ace tools`；这个分类只影响 ComfyUI 菜单/搜索的分组显示，不影响工作流按类名引用节点。
 
@@ -276,15 +278,15 @@ language: "zh"
 **要，但“一致”指的是结构一致，不一定是字面一致。** ACE 的 `lyrics` 输入会把歌词按 `[Verse]` / `[Chorus]` 等结构标签对齐到 ABC 的段落上；如果段落数、每段行数、每句音节数与原曲差太多，就会“唱不下”或串行。
 
 - **让大模型生成**：可以。用现有的 **ACE 提示词合成器**（`AceMusicPromptComposer`），制作类型选 `翻唱`，把本节点的 `caption` 输出接到它的 `思路`；其中 `structure_hint` 输出是硬约束（`原曲结构（由ABC提取）`），可接到 `LRC转结构歌词.原曲结构` 或用于约束歌词保持相同的段落顺序、每段行数与音节数。再把它的 `Lyrics` → `TextEncodeAceMusicFlash.lyrics`，`Caption` → `TextEncodeAceMusicFlash.caption`（合成器输出的 Caption 不含结构提示，可直接用；单独跑翻唱工作流时可直接把风格输入节点或本节点 `caption` 接到 ACE 的 `caption`，不要再把中文结构提示混进 caption）。
-- **想要和原歌词一样的字数/断句（但换个词）**：把 **ACE 提示词合成器** 的 `严格约束原歌词` 设为 `False`（宽松模式），并给 `参考歌词` 接一段原歌词 txt。宽松模式下原歌词只作主题/情绪参考，字数、断句、段落不强制对齐。
-- **想要原曲原词（逐字不改）**：开启 **ACE 提示词合成器** 的 `严格约束原歌词`（默认 `True`），并给 `参考歌词` 接原歌词 txt（带 `[Verse]` / `[Chorus]` 结构标签）。此时 LLM 只生成 Caption，歌词**逐字取自原文件**，不会再出现加词/改词；听到多余的词通常就是没开严格模式或没接 `参考歌词`。
+- **想要和原歌词一样的段落结构（但换个词）**：保持 **ACE 提示词合成器** 的 `严格约束原歌词` 开启（默认 `True`），并给 `参考歌词` 接带完整段落标签的结构歌词（如 `LRC转结构歌词` 的输出）。严格模式只把原词已确认的段落/句数/每句字数范围作为模板发给模型，模型按 `主题思想` 原创新词；生成后若段落/句数/字数超出允许范围会重试，若与原词高度相似（三字片段重合≥35% 或最长相同片段≥16 字）也会判“照抄”并重试。无法确认原曲结构时不会瞎编结构标签，但仍会按原歌词句数与每句字数允许范围对齐纯歌词（句数/字数不符会重试）。
+- **想要原曲原词（逐字不改）**：关闭 `严格约束原歌词`（宽松模式）也不是逐字保留——当前版本不再提供“逐字复制原词”的模式，翻唱会按主题二创新歌词。若确需原词，请直接用歌词文本节点接到 ACE 编码节点的 `lyrics`，不走提示词合成器。
 - **只有听歌软件下载的 LRC（只有时间轴，没有 `[Verse]` 标签）**：用新增节点 **ACE翻唱：LRC转结构歌词**（`AceCoverLrcToStructuredLyrics`）。它利用 ABC 转谱给出的段落/小节数和 BPM，按时间戳把每句歌词归到对应段落，自动补上 `[Verse]` / `[Chorus]` 等标签，输出可直接接到提示词合成器的 `参考歌词`。`读取歌词TXT` 节点同时支持 `.txt` 和 `.lrc`（含 GBK 编码），并会自动过滤 LRC 里的作词/作曲/发行/版权声明等占位行。
   - 接法：`读取歌词TXT` 打开 `保留时间戳` → `LRC转结构歌词.lrc歌词`；`MP3转ABC与plan` 的 `structure_hint` → `原曲结构`，`bpm` → `bpm`，`timesignature` → `拍号`，`duration` → `音频时长秒`；`结构歌词` → `ACE提示词合成器.参考歌词`。
-  - 原理：`bpm=60`、4/4 时每小节 4 秒；若结构是 `intro 2小节 / verse 4小节 / chorus 4小节`，则 0–8s 为 Intro、8–24s 为 Verse、24–40s 为 Chorus，LRC 第 8 秒那句就落进 Verse。没有 ABC 结构时，节点会按 LRC 相邻行的时间间隔（长静音）粗分段并交替标 Verse/Chorus，效果弱一些但可用。
+  - 原理：`bpm=60`、4/4 时每小节 4 秒；若结构是 `intro 2小节 / verse 4小节 / chorus 4小节`，则 0–8s 为 Intro、8–24s 为 Verse、24–40s 为 Chorus，LRC 第 8 秒那句就落进 Verse；同名段落按出现顺序分别归属，不会合并。没有可解析的 ABC 结构（无法确认原曲结构）时，节点不猜测标签，只输出纯歌词正文（每句一行）。
   - 注意：LRC 中的 `前奏/间奏/尾奏/纯音乐` 占位行会被自动忽略；若一首歌有多段同名 Verse，节点按 ABC 的段落顺序依次分配，不会合并。
 - **两者都不做、只靠模型自由写**：模型会自己编一整首，段落数和每句字数容易和原曲对不上，正是之前“唱不下/对不上”的原因；翻唱请务必接 `思路`（结构）和/或 `参考歌词`（字数断句）。
 
-简言之：**结构对齐交给 ABC 转谱，原文字交给歌词文件（严格模式逐字保留）**。你现在的 15 秒片段若只是测试，直接用「本节点 caption → 翻唱提示词合成器 → Lyrics」就能跑通。
+简言之：**结构对齐交给 ABC 转谱和历史歌词的格式模板，新词内容交给模型按主题原创（严格模式不提供原词正文）**。你现在的 15 秒片段若只是测试，直接用「本节点 caption → 翻唱提示词合成器 → Lyrics」就能跑通。
 
 内置转录模型用完立即释放并清空显存，避免长工作流爆显存。`abc`/`plan` 为纯文本，可直接保存或继续编辑。
 
@@ -319,6 +321,8 @@ yue2-prompt-composer/
 ├── web/text_join.js          前端扩展：按拼接数量隐藏多余文本框
 ├── web/ace_cover_lyrics_upload.js  前端扩展：两个读取节点的「上传」按钮
 ├── llama_runtime.py          llama.cpp / llama_cpp 运行时、双 grammar、模型注册表扫描、进程管理
+├── qwen4_nodes.py            Qwen4 Strata 提示词优化器节点（Qwen4StrataPromptOptimizer）
+├── strata_runtime.py         Strata 服务生命周期管理与 JSON Schema 调用
 ├── composer.py               prompt 构造、JSON 解析、YuE2/ACE 双格式校验
 ├── ace_cover_audio.py        MP3→ABC 的头部解析与 ACE plan(YAML) 拼装纯函数
 ├── ace_lrc.py                LRC 时间轴解析、按 ABC 结构补 [Verse]/[Chorus] 标签
@@ -341,3 +345,37 @@ yue2-prompt-composer/
     ├── 翻唱.md
     └── 纯音乐.md
 ```
+
+## 十一、Strata 后端与 Qwen4 通用提示词优化器（新增）
+
+本扩展现在支持把大语言模型推理交给 **Strata 便携服务**（默认 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`，默认档位 `64k-df2`），并新增通用节点 **Qwen4 Strata 提示词优化器（通用）**（`Qwen4StrataPromptOptimizer`，分类 `qwen4 tools`）。
+
+### 1. YuE2 / ACE 节点新增可选输入
+- `LLM后端`（三选一）：
+  - `ComfyUI 内嵌（llama-cpp-python）`：在 ComfyUI 进程内加载 GGUF（需当前 Python 环境已安装 llama-cpp-python），不依赖外部 llama-server.exe。
+  - `外部 llama.cpp（llama-server.exe）`（找到外部 llama-server 时的默认）：启动独立 llama-server 进程，路径按 `llama_server_config.json` 里自定义路径 → 同目录 qwen-h3-prompt 的 llama-server 的顺序查找。
+  - 默认值按本机环境自动选择：找到外部 llama-server 则为『外部 llama.cpp』，否则若已安装 llama-cpp-python 则为『ComfyUI 内嵌』；两者都没有时保持外部选项并在运行时给出清晰报错。
+  - `Qwen4 Strata（本机便携版）`：改用本机 Qwen4 便携版服务（按需自动启动、用后卸载）；此时忽略 llm_model/vision_model/llama参数。
+  - 兼容旧工作流：旧值 `llama.cpp（原）` 按“自动”处理（优先外部 llama-server，缺运行时回退内嵌）。
+- 选择 Strata 时额外使用：
+  - `Strata工具包目录`：便携版根目录（含 `core\Launcher.ps1`、`config\profiles.json`），留空用默认目录。
+  - `Strata启动档位`：默认 `64k-df2`；不同档位加载的模型/上下文配置不同；`跟随便携版默认` 表示不指定档位。
+  - `Strata自动启动`（默认 True）：服务未运行时自动执行 Launcher 启动并 `/load`。
+  - `Strata用后卸载`（默认 True）：调用完成后 `/unload` 释放显存，服务进程保留，下次直接 `/load`。
+- 原理：`strata_runtime.py` 在每次使用前先清空 ComfyUI 已加载模型和显存/内存，避免与 Qwen4 争显卡；服务地址 `http://127.0.0.1:8095`，请求 `/v1/chat/completions` 并带 JSON Schema 结构化输出（YuE2：`yue2-composer`，ACE：`ace_composer`）。
+
+### 2. Qwen4 Strata 提示词优化器（通用）
+- 输入：`提示词`、`目标类型`（通用图像 / 通用视频 / 通用音乐 / 自定义）、`seed`、`max_tokens`（默认 2048）、`temperature`、`重试次数`，以及 Strata 目录/档位/自动启动/用后卸载；可选 `总体思路`、`自定义系统提示词`、`自定义JSON结构`、`参考图片`（以 data URL 传给 qwen4 多模态接口）。
+- 输出：
+  - `优化提示词`：可直接接 PreviewAny / SaveText / 下游节点。
+  - `结构化结果JSON`：按目标类型返回（通用图像：`优化提示词`/`负面提示词`/`要点`；通用视频：`优化提示词`/`镜头与运动`/`时长建议`/`要点`；通用音乐：`优化提示词`/`风格描述`/`歌词`/`要点`；自定义：按 `自定义JSON结构` 定义校验并返回）。
+- 默认档位 `64k-df2`，model alias 为 `qwen4-prompt-optimizer`。
+
+### 3. 依赖与排查
+- 需要 Windows PowerShell 与便携版 `core\Launcher.ps1`（`-Action start -ProfileId <id> -NoBrowser -Json` / `-Action stop -Force`）；健康检查 `GET http://127.0.0.1:8095/health`。
+- 首次会加载 Qwen4 35B 模型，是必然的几十秒级等待；任务结束后默认卸载显存、保留服务进程。
+- 离线自测：`python -m py_compile strata_runtime.py qwen4_nodes.py nodes.py __init__.py`；在线验证可直接在画布中运行节点（输出接 PreviewAny / SaveText 查看）。
+
+### 4. 目录结构新增文件
+- `strata_runtime.py`：Strata 服务生命周期管理（启动/停止/加载/卸载/聊天/JSON Schema 映射）。
+- `qwen4_nodes.py`：`Qwen4StrataPromptOptimizer` 节点。

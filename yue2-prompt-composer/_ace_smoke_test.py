@@ -80,16 +80,42 @@ assert "参考歌词" in schema["optional"]
 assert schema["optional"]["参考歌词"][1]["multiline"] is True
 assert schema["optional"]["严格约束原歌词"][1]["default"] is True
 
-# 1a. Reference-lyrics metrics: exact line-count/character-count template and mismatch check.
+# 1a. Reference-lyrics structure: confirmed structure gives a template;
+# section/line layout and per-line char ranges are hard-checked. Plain
+# lyrics keep line count and char ranges without any section tags.
 reference = "[Verse]\n月光落在旧窗台上\n风把往事吹得很轻\n[Chorus]\n一句晚安没说出口\n再见"
+assert composer.lyrics_has_confirmed_structure(reference) is True
+assert composer.lyrics_has_confirmed_structure("月光落在旧窗台上\n风把往事吹得很轻") is False
+plain_hint = composer.lyrics_metric_hint("月光落在旧窗台上\n风把往事吹得很轻")
+assert "未确认段落结构" in plain_hint, plain_hint
+assert "第1句8字（允许6–10字）" in plain_hint, plain_hint
+assert "第2句8字（允许6–10字）" in plain_hint, plain_hint
+assert "禁止用斜杠或竖线" in plain_hint, plain_hint
 hint = composer.lyrics_metric_hint(reference)
-assert "[Verse] 第1句8字；第2句8字" in hint, hint
-assert "[Chorus] 第1句8字；第2句2字" in hint, hint
+assert "[Verse] 第1句8字（允许6–10字）；第2句8字（允许6–10字）" in hint, hint
+assert "[Chorus] 第1句8字（允许6–10字）；第2句2字（允许1–3字）" in hint, hint
 assert " / " not in hint and "禁止用斜杠或竖线" in hint, hint
 good = "[Verse]\n春风拂过旧窗台前\n落叶飘进小小庭院\n[Chorus]\n一句珍重藏心头呀\n再见"
-bad = "[Verse]\n春风拂过旧窗台前\n落叶飘进小小庭院\n[Chorus]\n一句珍重藏心头呀\n再见吧朋友"
+char_diff = "[Verse]\n春风拂过长窗台前\n落叶飘进小小庭院\n[Chorus]\n一句珍重藏在心间\n再见"
+bad = "[Verse]\n春风拂过旧窗台前\n落叶飘进小小庭院\n[Chorus]\n一句珍重藏心头呀\n再见\n多余一句"
+char_bad = "[Verse]\n春风拂过旧窗台前\n落叶飘进小小庭院\n[Chorus]\n这一句写得实在是太长啦\n再见"
 assert composer.lyrics_metric_mismatch(reference, good) is False
+assert composer.lyrics_metric_mismatch(reference, char_diff) is False
 assert composer.lyrics_metric_mismatch(reference, bad) is True
+assert composer.lyrics_metric_mismatch(reference, char_bad) is True
+assert composer.lyrics_metric_mismatches(reference, char_bad)[0].startswith("[Chorus] 第1句字数超出范围")
+plain_ref = "月光落在旧窗台上\n风把往事吹得很轻"
+assert composer.lyrics_metric_mismatches(plain_ref, "春风拂过旧窗台前\n落叶飘进小小庭院", require_structure=False) == []
+assert composer.lyrics_metric_mismatches(plain_ref, "春风拂过旧窗台前\n落叶飘进小小庭院\n多一句", require_structure=False)
+assert composer.lyrics_metric_mismatches(plain_ref, "春风拂过旧窗台前长了很多字\n落叶飘进小小庭院", require_structure=False)
+assert composer.lyrics_strip_structure("[Verse]\n第一句\n[Chorus]\n第二句") == "第一句\n第二句"
+assert composer.ace_validate_lyrics("第一句\n第二句", "翻唱", require_structure=False) == "第一句\n第二句"
+try:
+    composer.ace_validate_lyrics("第一句\n第二句", "翻唱")
+except ValueError:
+    pass
+else:
+    raise AssertionError("default cover lyrics validation must still require structure tags")
 
 # 1b. Generic text join node: count-controlled, source labels, newline blocks.
 join = nodes.TextJoinWithSource()

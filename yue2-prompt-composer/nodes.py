@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import copy
 import gc
+import importlib.util
 import io
 import json
 import logging
@@ -17,6 +18,7 @@ from PIL import Image
 
 from . import composer
 from . import ace_lrc
+from . import strata_runtime
 from .ace_cover_audio import (
     build_plan,
     compose_caption,
@@ -38,6 +40,84 @@ from .llama_runtime import (
 LOGGER = logging.getLogger("ComfyUI.YuE2PromptComposer")
 ACE_LOGGER = logging.getLogger("ComfyUI.AceMusicPromptComposer")
 ACE_DEBUG_LOG = Path(__file__).with_name("ace_prompt_debug.log")
+
+
+def _default_llm_backend() -> str:
+    """按本机环境选择默认 LLM 后端：有外部 llama-server 用外部，否则用内嵌，都没有则外部（给出清晰报错）。"""
+    try:
+        from .llama_runtime import _runtime_spec
+
+        _runtime_spec()
+        return strata_runtime.BACKEND_SERVER
+    except Exception:  # noqa: BLE001 - 缺 llama-server 运行时属正常情况
+        pass
+    try:
+        if importlib.util.find_spec("llama_cpp") is not None:
+            return strata_runtime.BACKEND_EMBEDDED
+    except Exception:  # noqa: BLE001
+        pass
+    return strata_runtime.BACKEND_SERVER
+
+
+def _strata_backend_inputs() -> dict:
+    """LLM 后端相关输入项，YuE2/ACE 共用。"""
+    return {
+        "LLM后端": (
+            list(strata_runtime.BACKENDS),
+            {
+                "default": _default_llm_backend(),
+                "tooltip": "三选一：『ComfyUI 内嵌（llama-cpp-python）』在 ComfyUI 进程内加载 GGUF（需已安装 "
+                "llama-cpp-python）；『外部 llama.cpp（llama-server.exe）』启动独立 llama-server 进程（原行为，"
+                "找到外部 llama-server 时的默认）；『Qwen4 Strata（本机便携版）』改用本机便携版 Qwen4 服务"
+                "（按需自动启动、用后卸载）。默认按本机环境自动选择（有外部 llama-server 用外部，否则有 "
+                "llama-cpp-python 用内嵌）。选 Qwen4 Strata 时忽略 llm_model/vision_model/llama参数。",
+            },
+        ),
+        "Strata工具包目录": (
+            "STRING",
+            {
+                "default": strata_runtime.DEFAULT_TOOLKIT,
+                "multiline": False,
+                "tooltip": "Qwen4-35B 便携版根目录（内含 core\\Launcher.ps1）。",
+            },
+        ),
+        "Strata启动档位": (
+            strata_runtime.tier_options(),
+            {
+                "default": strata_runtime.default_tier(),
+                "tooltip": "默认 64k-df2（Q2 · 64K · DFlash2）。档位来自便携版 config\\model.json，"
+                "可选『跟随便携版默认』。",
+            },
+        ),
+        "Strata自动启动": (
+            "BOOLEAN",
+            {"default": True, "tooltip": "服务未运行时自动调用便携版启动器（start -ProfileId）。"},
+        ),
+        "Strata用后卸载": (
+            "BOOLEAN",
+            {"default": True, "tooltip": "请求结束后调用 /unload 卸载引擎，释放显存/内存，下次请求自动重载。"},
+        ),
+    }
+
+
+def _acquire_strata(toolkit_dir, *, profile, alias, auto_start, unload_after, progress=None):
+    """构建并启动一次 Strata 会话（启动失败时尝试释放）。"""
+    server = strata_runtime.StrataServer(
+        toolkit_dir,
+        profile=profile,
+        alias=alias,
+        auto_start=auto_start,
+        unload_after=unload_after,
+        progress=progress,
+    )
+    try:
+        return server.start()
+    except Exception:
+        try:
+            server.release()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
 
 def _debug_ace_output(raw: str) -> None:
@@ -160,6 +240,7 @@ class YuE2PromptComposer:
                         "tooltip": "mmproj 的 GGUF 绝对路径，填了就优先用它，忽略上面的 vision_model 下拉。空=用下拉选择。不接图可留空。",
                     },
                 ),
+                **_strata_backend_inputs(),
             },
         }
 
@@ -196,23 +277,35 @@ class YuE2PromptComposer:
         参考图片=None,
         自定义LLM路径="",
         自定义视觉模型路径="",
+        LLM后端=_default_llm_backend(),
+        Strata工具包目录="",
+        Strata启动档位=strata_runtime.DEFAULT_PROFILE,
+        Strata自动启动=True,
+        Strata用后卸载=True,
     ):
         idea = str(总体思路 or "").strip()
         if not idea:
             raise ValueError("请先写总体思路")
 
-        # Custom absolute paths take priority over the dropdown selection.
-        model_path = resolve_model(str(自定义LLM路径).strip() or llm_model)
-        if vision_model == NO_VISION and not str(自定义视觉模型路径).strip():
-            projector_path = None
-        else:
-            projector_path = resolve_model(str(自定义视觉模型路径).strip() or vision_model)
+        use_strata = strata_runtime.is_strata_backend(LLM后端)
+        llama_backend_mode = strata_runtime.llama_backend_mode(LLM后端)
         has_image = 参考图片 is not None
-        if has_image and projector_path is None:
-            raise ValueError("接了参考图片，但没有选择/填写视觉模型(mmproj)")
+        if use_strata:
+            model_path = None
+            projector_path = None
+            llama_params = None
+        else:
+            # Custom absolute paths take priority over the dropdown selection.
+            model_path = resolve_model(str(自定义LLM路径).strip() or llm_model)
+            if vision_model == NO_VISION and not str(自定义视觉模型路径).strip():
+                projector_path = None
+            else:
+                projector_path = resolve_model(str(自定义视觉模型路径).strip() or vision_model)
+            if has_image and projector_path is None:
+                raise ValueError("接了参考图片，但没有选择/填写视觉模型(mmproj)")
 
-        # Build launch-parameter dict from the LLAMA_PARAMS node (or defaults).
-        llama_params = normalize_llama_params(llama参数)
+            # Build launch-parameter dict from the LLAMA_PARAMS node (or defaults).
+            llama_params = normalize_llama_params(llama参数)
 
         system_prompt = composer.build_system_prompt(制作类型, 歌词语言)
         user_prompt = composer.build_user_prompt(idea, 制作类型, int(目标时长秒))
@@ -235,7 +328,22 @@ class YuE2PromptComposer:
         last_error: Exception | None = None
         last_raw = ""
         try:
-            server = self._acquire(model_path, projector_path, n_gpu_layers, llama_params)
+            if use_strata:
+                server = _acquire_strata(
+                    Strata工具包目录,
+                    profile=Strata启动档位,
+                    alias="yue2-composer",
+                    auto_start=bool(Strata自动启动),
+                    unload_after=bool(Strata用后卸载),
+                )
+            else:
+                server = self._acquire(
+                    model_path,
+                    projector_path,
+                    n_gpu_layers,
+                    llama_params,
+                    backend_mode=llama_backend_mode,
+                )
             for attempt in range(int(重试次数) + 1):
                 temp = temperature if attempt == 0 else min(1.0, temperature + 0.15)
                 try:
@@ -258,10 +366,21 @@ class YuE2PromptComposer:
             )
         finally:
             # CRITICAL: release the LLM before YuE2 allocates VRAM on the 12GB card.
-            release_resources()
+            if use_strata and server is not None:
+                server.release()
+            else:
+                release_resources()
 
     @staticmethod
-    def _acquire(model_path, projector_path, n_gpu_layers, llama_params, alias=None):
+    def _acquire(
+        model_path,
+        projector_path,
+        n_gpu_layers,
+        llama_params,
+        alias=None,
+        progress=None,
+        backend_mode="auto",
+    ):
         from .llama_runtime import MANAGER
 
         kwargs = {
@@ -269,9 +388,12 @@ class YuE2PromptComposer:
             "mmproj": projector_path,
             "n_gpu_layers": int(n_gpu_layers),
             "params": llama_params,
+            "backend_mode": backend_mode,
         }
         if alias is not None:
             kwargs["alias"] = alias
+        if progress is not None:
+            kwargs["progress"] = progress
         return MANAGER.acquire(**kwargs)
 
 
@@ -336,7 +458,9 @@ class AceMusicPromptComposer:
                 "multiline": True,
                 "tooltip": (
                     "翻唱专用：粘贴结构歌词（可接『ACE翻唱：LRC转结构歌词』的『结构歌词』输出）。"
-                    "严格模式会按它的段落/句数/每句字数填全新词（二创）；宽松模式只把它当主题/情绪参考。"
+                    "严格模式：若参考歌词含完整明确的 [Verse]/[Chorus] 结构，则按该结构的标签/顺序/句数及每句字数允许范围对齐写全新词（二创）；"
+                    "若无法确认结构（纯歌词、无段落标签），则不输出任何结构标签，但仍保持原歌词相同的句数与每句字数允许范围（约 ±20%，至少 ±1 字）。"
+                    "宽松模式只把它当主题/情绪参考。"
                 ),
             },
         )
@@ -345,12 +469,14 @@ class AceMusicPromptComposer:
             {
                 "default": True,
                 "tooltip": (
-                    "开启（默认）：按参考歌词的段落数/每段句数/每句字数填全新词（二创），"
-                    "格式严格对齐但不照抄原词；关闭：仅参考主题与情绪，段落与字数都可自由改写。"
+                    "开启（默认）：参考歌词结构可确认（含完整段落标签）时，按段落标签/顺序/每段句数及每句字数允许范围对齐写全新词（二创）；"
+                    "结构无法确认时不要结构标签，但仍保持相同句数与每句字数允许范围（约 ±20%，至少 ±1 字），只输出纯歌词正文。均不照抄原词；"
+                    "关闭：仅参考主题与情绪，段落与字数都可自由改写。"
                     "可接『ACE翻唱：LRC转结构歌词』的『严格约束』输出。"
                 ),
             },
         )
+        schema["optional"].update(_strata_backend_inputs())
         return schema
 
     RETURN_TYPES = ("STRING", "STRING", "FLOAT")
@@ -358,10 +484,13 @@ class AceMusicPromptComposer:
     FUNCTION = "compose"
     CATEGORY = "ace tools"
     DESCRIPTION = (
+        "【Windows 专用】当前版本依赖 Windows 下的 llama-server.exe / PowerShell 与 Windows 路径配置，"
+        "Ubuntu 直接同步会找不到引擎或模型。"
         "用本地 GGUF 大模型按 ACE Music V1 Flash 的格式生成 Caption（描述声音，非空）、"
         "Lyrics（结构标签独占行）与时长（秒, FLOAT）。"
         "『总体思路』决定声音气质与 Caption；独立的『主题思想』决定每一句唱词写什么内容，"
-        "大模型紧扣它创作、不再随机；『参考歌词』决定段落/句数/字数结构。"
+        "大模型紧扣它创作、不再随机；『参考歌词』若结构可确认则决定段落/句数/字数结构，"
+        "无法确认时不输出结构标签，但仍按原歌词句数与每句字数允许范围对齐纯歌词。"
         "前两路直接连 ACE 基础生成工作流的 Caption/Lyrics 输入，第三路连 Maximum duration。"
         "不输出 plan/abc：基础生成节点会自行生成曲谱；翻唱场景请用外部转谱节点。"
         "出完立刻卸载 LLM 释放显存。"
@@ -391,7 +520,23 @@ class AceMusicPromptComposer:
         参考歌词="",
         严格约束原歌词=True,
         主题思想="",
+        LLM后端=_default_llm_backend(),
+        Strata工具包目录="",
+        Strata启动档位=strata_runtime.DEFAULT_PROFILE,
+        Strata自动启动=True,
+        Strata用后卸载=True,
     ):
+        started_at = time.time()
+        ACE_LOGGER.info(
+            "[ACE提示词] ===== 开始执行 ACE 提示词合成 =====\n"
+            "  制作类型=%s | 歌词语言=%s | 目标时长=%ss | max_tokens=%s | temperature=%s | 重试次数=%s",
+            制作类型,
+            歌词语言,
+            目标时长秒,
+            max_tokens,
+            temperature,
+            重试次数,
+        )
         idea = str(总体思路 or "").strip()
         if not idea:
             raise ValueError("请先写总体思路")
@@ -400,53 +545,132 @@ class AceMusicPromptComposer:
 
         strict = 严格约束原歌词 is not False
         reference_lyrics = str(参考歌词 or "").strip()
-        # Strict cover mode now writes BRAND-NEW lyrics that follow the
-        # reference song's section/line/syllable metrics (二创), instead of
-        # copying the original words verbatim.  The LLM therefore generates
-        # both Caption and Lyrics in all cases; caption_only is retired.
+        # Strict cover mode aligns Lyrics to the reference only when the
+        # reference carries a CONFIRMED explicit section structure.  Without
+        # confirmable structure the model must emit plain lyrics and no
+        # [Verse]/[Chorus]/[Intro] tags at all.
+        structure_confirmed = bool(
+            reference_lyrics
+            and strict
+            and composer.lyrics_has_confirmed_structure(reference_lyrics)
+        )
+        # Caption always generates; Lyrics either aligns to confirmed structure
+        # or is plain structure-free lyrics (caption_only is retired).
         caption_only = False
         metric_hint = (
             composer.lyrics_metric_hint(reference_lyrics)
-            if reference_lyrics and strict
+            if strict and reference_lyrics
             else ""
         )
         # The independent 主题思想 is the CONTENT driver: every line must express
         # it. 参考歌词 only supplies the STRUCTURE (sections/line counts/syllables).
         if theme:
+            structure_note = (
+                "主题思想决定『写什么』；下面的参考歌词只决定『段落数/句数/字数』的结构。"
+                if structure_confirmed
+                else (
+                    "主题思想决定『写什么』；原曲结构未确认时不要自行添加任何结构标签，"
+                    "但仍必须保持参考歌词相同的句数，并让每句字数尽量落在模板允许范围，"
+                    "只写对应的纯歌词正文。"
+                    if reference_lyrics
+                    else "主题思想决定『写什么』；没有参考歌词时按主题自由创作歌词。"
+                )
+            )
             idea = (
                 f"{idea}\n\n【歌词主题思想（决定每一句写什么内容）】\n{theme}\n"
                 "【主题思想要求】Lyrics 的每一句唱词都必须紧扣上面的主题思想来写——"
                 "围绕它表达指定的情感、故事与核心信息，不得写与主题无关的内容。"
-                "主题思想决定『写什么』；下面的参考歌词（若有）只决定『段落数/句数/字数』的结构。"
+                + structure_note
             )
         if reference_lyrics:
-            if strict:
+            if strict and structure_confirmed:
+                # IMPORTANT: never put the original lyrics' full text into the
+                # LLM prompt in strict mode.  Small local models tend to echo a
+                # supplied lyrics block verbatim (ignoring the theme), which is
+                # exactly the "output is still the original song's lyrics" bug.
+                # Give only the metric template (section / line counts); the
+                # theme above supplies the actual content.
                 idea = (
-                    f"{idea}\n\n【参考歌词结构（严格模式：按格式填全新词，禁止照抄）】\n{reference_lyrics}\n"
-                    "【严格模式要求】输出 Lyrics 时，段落数、每段句数、每句字数与断句必须与上面参考歌词完全一致，"
-                    "只保留/补全结构标签；但每一句都要写全新的词（二创），不得照抄、改写或翻译原歌词的字面用词。"
-                    "参考歌词只是体裁与字数模板，不是要复制的文本；每句的具体内容以上面的『主题思想』为准，"
-                    "不得把原歌词的句子原样搬进 Lyrics。"
+                    f"{idea}\n\n【已确认的原曲歌词结构（来自参考歌词；必须对齐）】\n"
+                    f"{metric_hint}\n"
+                    "【严格二创要求（最高优先级）】\n"
+                    "1. 写出与参考原曲结构对齐的【全新歌词】——段落标签、段落顺序、段落数、"
+                    "每段句数、每句断行必须与上面的模板逐项一致；每句字数必须落在模板"
+                    "括号内给出的允许范围（约 ±20%，至少 ±1 字）。\n"
+                    "2. 每一句歌词的具体内容都必须紧扣最上面的『歌词主题思想』来写，"
+                    "不得写与主题无关的内容；禁止输出原曲的歌词或任何现成歌曲的歌词，"
+                    "禁止照抄、改写或翻译参考原曲的字面用词。\n"
+                    "3. 你没有被提供原曲歌词正文，因此不要去回忆或复述原曲歌词；"
+                    "请完全按上面的结构模板原创新词。\n"
+                    "4. 输出 Lyrics 时每句独占一行，不要把字数标注写进歌词。"
                 )
-                if metric_hint:
-                    idea += f"\n{metric_hint}"
+            elif strict:
+                idea = (
+                    f"{idea}\n\n【原曲歌词逐句结构模板（未确认段落结构；必须遵循）】\n"
+                    f"{metric_hint}\n"
+                    "【严格二创要求（最高优先级）】\n"
+                    "1. 参考歌词没有可确认的 [Verse]/[Chorus] 等段落结构，因此不要输出任何结构标签"
+                    "（如 [Verse]、[Chorus]、[Intro]），也不要自行分段；只输出对应的纯歌词正文，每句独占一行。\n"
+                    "2. 必须保持与原歌词相同的句数，并让每句字数落在上面模板括号内给出的允许范围"
+                    "（约 ±20%，至少 ±1 字）；可以按语义断句，但不得把多句拼成一行或把一句拆成多行。\n"
+                    "3. 每一句歌词的具体内容都必须紧扣最上面的『歌词主题思想』来写，"
+                    "不得写与主题无关的内容；禁止输出原曲的歌词或任何现成歌曲的歌词，"
+                    "禁止照抄、改写或翻译参考原曲的字面用词。\n"
+                    "4. 输出 Lyrics 时每句独占一行，不要把字数标注写进歌词。"
+                )
             else:
                 idea = (
                     f"{idea}\n\n【参考原歌词（宽松模式：仅作主题/情绪参考）】\n{reference_lyrics}\n"
                     "宽松模式下允许自由改写段落、字数与句式，不必对齐原歌词的字数与断句，"
-                    "也不要照抄字面。"
+                    "但必须紧扣主题思想创作全新的歌词，不得照抄原歌词字面。"
                 )
+        elif strict and 制作类型 == "翻唱":
+            idea = (
+                f"{idea}\n\n【原曲歌词结构未确认】\n"
+                "没有可确认的原曲歌词结构。不要输出任何 [Verse]/[Chorus]/[Intro] 等结构标签，"
+                "也不要自行分段；只输出对应的歌词正文，每句一行。"
+            )
+        if reference_lyrics:
+            if strict:
+                mode_desc = (
+                    "严格二创（原曲结构已确认：段落结构对齐）"
+                    if structure_confirmed
+                    else "严格二创（原曲结构未确认：纯歌词、不输出结构标签）"
+                )
+            else:
+                mode_desc = "宽松参考"
+            ACE_LOGGER.info(
+                "[ACE提示词] 参考歌词模式：%s | 参考歌词 %d 字符 | 结构确认=%s | 主题思想=%s",
+                mode_desc,
+                len(reference_lyrics),
+                "是" if structure_confirmed else "否",
+                (theme[:80] + ("…" if len(theme) > 80 else "")) if theme else "<未填写>",
+            )
+        elif theme:
+            ACE_LOGGER.info(
+                "[ACE提示词] 无参考歌词，按主题思想自由创作：%s",
+                theme[:80] + ("…" if len(theme) > 80 else ""),
+            )
 
-        model_path = resolve_model(str(自定义LLM路径).strip() or llm_model)
-        if vision_model == NO_VISION and not str(自定义视觉模型路径).strip():
-            projector_path = None
-        else:
-            projector_path = resolve_model(str(自定义视觉模型路径).strip() or vision_model)
+        use_strata = strata_runtime.is_strata_backend(LLM后端)
+        llama_backend_mode = strata_runtime.llama_backend_mode(LLM后端)
         has_image = 参考图片 is not None
-        if has_image and projector_path is None:
-            raise ValueError("接了参考图片，但没有选择/填写视觉模型(mmproj)")
+        if use_strata:
+            strata_root = strata_runtime.toolkit_dir(Strata工具包目录)
+            model_path = None
+            projector_path = None
+            llama_params = None
+        else:
+            strata_root = None
+            model_path = resolve_model(str(自定义LLM路径).strip() or llm_model)
+            if vision_model == NO_VISION and not str(自定义视觉模型路径).strip():
+                projector_path = None
+            else:
+                projector_path = resolve_model(str(自定义视觉模型路径).strip() or vision_model)
+            if has_image and projector_path is None:
+                raise ValueError("接了参考图片，但没有选择/填写视觉模型(mmproj)")
 
-        llama_params = normalize_llama_params(llama参数)
+            llama_params = normalize_llama_params(llama参数)
         if caption_only:
             system_prompt = (
                 "你是 ACE Music V1 Flash 的 Caption 生成器。只输出一个 JSON 对象："
@@ -461,6 +685,18 @@ class AceMusicPromptComposer:
         else:
             system_prompt = composer.ace_build_system_prompt(制作类型, 歌词语言)
             user_prompt = composer.ace_build_user_prompt(idea, 制作类型, int(目标时长秒))
+
+        model_desc = (
+            f"Qwen4 Strata 便携版（目录 {strata_root}，档位 {Strata启动档位}）"
+            if use_strata
+            else str(model_path)
+        )
+        ACE_LOGGER.info(
+            "[ACE提示词] 提示词已构建：system %d 字符，user %d 字符 | 模型=%s",
+            len(system_prompt),
+            len(user_prompt),
+            model_desc,
+        )
 
         messages: list[dict] = [{"role": "system", "content": system_prompt}]
         user_content = [{"type": "text", "text": user_prompt}]
@@ -479,13 +715,57 @@ class AceMusicPromptComposer:
         server = None
         last_error: Exception | None = None
         last_raw = ""
+        # Cover mode with unconfirmed structure: plain lyrics only, no tags.
+        plain_lyrics = 制作类型 == "翻唱" and strict and not structure_confirmed
+
+        def _ace_progress(message: str) -> None:
+            ACE_LOGGER.info("[ACE提示词] %s", message)
+
         try:
-            server = YuE2PromptComposer._acquire(
-                model_path, projector_path, n_gpu_layers, llama_params, ACE_MODEL_ALIAS
+            load_started = time.time()
+            if use_strata:
+                ACE_LOGGER.info(
+                    "[ACE提示词] 正在连接 Qwen4 Strata 便携版（目录：%s，档位：%s；未运行时会自动启动并加载引擎）…",
+                    strata_root,
+                    Strata启动档位,
+                )
+                server = _acquire_strata(
+                    strata_root,
+                    profile=Strata启动档位,
+                    alias=ACE_MODEL_ALIAS,
+                    auto_start=bool(Strata自动启动),
+                    unload_after=bool(Strata用后卸载),
+                    progress=_ace_progress,
+                )
+            else:
+                ACE_LOGGER.info(
+                    "[ACE提示词] 正在等待本地大模型加载（模型：%s；首次加载可能需要 1~3 分钟，请耐心等待）…",
+                    model_path,
+                )
+                server = YuE2PromptComposer._acquire(
+                    model_path,
+                    projector_path,
+                    n_gpu_layers,
+                    llama_params,
+                    ACE_MODEL_ALIAS,
+                    progress=_ace_progress,
+                    backend_mode=llama_backend_mode,
+                )
+            ACE_LOGGER.info(
+                "[ACE提示词] 模型已就绪（加载等待 %.1f 秒），开始生成 Caption/Lyrics",
+                time.time() - load_started,
             )
             for attempt in range(int(重试次数) + 1):
                 temp = temperature if attempt == 0 else min(1.0, temperature + 0.15)
                 try:
+                    ACE_LOGGER.info(
+                        "[ACE提示词] 第 %d/%d 次生成中（temperature=%.2f，max_tokens=%d，seed=%d）…",
+                        attempt + 1,
+                        int(重试次数) + 1,
+                        temp,
+                        int(max_tokens),
+                        int(seed) + attempt,
+                    )
                     text, _usage = server.chat(
                         messages,
                         seed=int(seed) + attempt,
@@ -495,77 +775,211 @@ class AceMusicPromptComposer:
                     )
                     last_raw = text
                     _debug_ace_output(f"[attempt {attempt + 1}]\n{text}")
-                    ACE_LOGGER.info("[ACE提示词] 模型原始输出(第%d次):\n%s", attempt + 1, text[:2000])
+                    ACE_LOGGER.info(
+                        "[ACE提示词] 第 %d 次模型原始输出（%d 字符）：\n%s",
+                        attempt + 1,
+                        len(text),
+                        text[:2000],
+                    )
                     if caption_only:
                         caption = composer.ace_validate_caption(
                             composer.ace_extract_json(text).get("Caption", ""), 制作类型
                         )
                         lyrics = composer.ace_validate_lyrics(reference_lyrics, "翻唱")
                         return (caption, lyrics, float(目标时长秒))
-                    caption, lyrics = composer.ace_parse_and_validate(text, 制作类型)
+                    caption, lyrics = composer.ace_parse_and_validate(
+                        text, 制作类型, require_structure=not plain_lyrics
+                    )
+                    if plain_lyrics:
+                        lyrics = composer.lyrics_strip_structure(lyrics)
                     if 制作类型 == "翻唱" and not lyrics.strip():
+                        if plain_lyrics:
+                            raise ValueError(
+                                "翻唱模式不允许空歌词：必须按主题思想输出纯歌词正文"
+                                "（每句一行，不要任何结构标签）"
+                            )
                         raise ValueError(
                             "翻唱模式不允许空歌词：必须按原曲结构输出带 [Verse]/[Chorus] 标签的实际唱词"
                         )
-                    if 制作类型 == "翻唱" and reference_lyrics:
-                        mismatch = composer.lyrics_metric_mismatch(reference_lyrics, lyrics)
-                        if strict and mismatch:
+                    if reference_lyrics:
+                        too_similar, copy_ratio, copy_run = composer.lyrics_looks_copied(
+                            reference_lyrics, lyrics
+                        )
+                        ACE_LOGGER.info(
+                            "[ACE提示词] 第 %d 次输出与原歌词查重：三字片段重合 %.1f%%，最长相同片段 %d 字（%s）",
+                            attempt + 1,
+                            copy_ratio * 100.0,
+                            copy_run,
+                            "疑似照抄" if too_similar else "通过",
+                        )
+                        if too_similar:
+                            if strict:
+                                raise ValueError(
+                                    f"生成歌词与原歌词过于相似（三字片段重合 {copy_ratio:.0%}，"
+                                    f"最长相同片段 {copy_run} 字），疑似照抄原歌词；"
+                                    "必须紧扣主题思想原创全新的词"
+                                )
+                            ACE_LOGGER.warning(
+                                "[ACE提示词] 宽松模式下输出与原歌词较相似（三字片段重合 %.0f%%），仅提醒不重试",
+                                copy_ratio * 100.0,
+                            )
+                    if 制作类型 == "翻唱" and strict and reference_lyrics:
+                        if structure_confirmed:
+                            mismatches = composer.lyrics_metric_mismatches(
+                                reference_lyrics, lyrics
+                            )
+                            scope_desc = "段落标签/顺序/每段句数/每句字数"
+                            retry_rule = (
+                                "Lyrics 必须严格保留相同的段落标签与顺序，每段句数逐项一致，"
+                                "每句字数必须落在模板允许范围，每句独占一行"
+                            )
+                        else:
+                            mismatches = composer.lyrics_metric_mismatches(
+                                reference_lyrics, lyrics, require_structure=False
+                            )
+                            scope_desc = "句数/每句字数"
+                            retry_rule = (
+                                "Lyrics 不要输出任何 [Verse]/[Chorus]/[Intro] 等结构标签，"
+                                "必须保持与原歌词相同的句数，每句独占一行，"
+                                "每句字数必须落在模板允许范围"
+                            )
+                        if mismatches:
+                            detail = "；".join(mismatches[:4]) + (
+                                "…" if len(mismatches) > 4 else ""
+                            )
                             if attempt < int(重试次数):
                                 theme_reminder = (
                                     "每一句内容都必须紧扣『主题思想』，不得写与主题无关的内容。"
                                     if theme else
                                     "但每一句都要用全新的词，禁止照抄参考歌词的字面。"
                                 )
+                                ACE_LOGGER.warning(
+                                    "[ACE提示词] 第 %d 次输出未对齐原歌词的%s：%s，"
+                                    "准备重试（第 %d/%d 次）…",
+                                    attempt + 1,
+                                    scope_desc,
+                                    detail,
+                                    attempt + 2,
+                                    int(重试次数) + 1,
+                                )
                                 messages.append(
                                     {
                                         "role": "user",
                                         "content": (
-                                            "上一次输出的歌词在结构上没有对齐参考歌词（段落数、每段句数、"
-                                            "每句字数或段落标签不一致）。请重新只输出一个 JSON 对象："
-                                            "Lyrics 的段落数/每段句数/每句字数/断句必须与参考歌词完全一致，"
+                                            f"上一次输出的歌词未对齐参考原歌词模板（{detail}）。"
+                                            f"请重新只输出一个 JSON 对象：{retry_rule}；"
                                             + theme_reminder
                                         ),
                                     }
                                 )
-                                last_error = ValueError("歌词结构未严格对齐参考歌词")
+                                last_error = ValueError(
+                                    f"歌词未严格对齐原歌词的{scope_desc}：{detail}"
+                                )
                                 continue
-                            ACE_LOGGER.warning(
-                                "[ACE提示词] 严格模式下字数/断句仍未完全对齐参考歌词：%s",
-                                metric_hint[:600],
-                            )
-                        elif mismatch:
-                            ACE_LOGGER.info(
-                                "[ACE提示词] 宽松模式：未对齐参考歌词字数/断句（属正常）。"
-                            )
+                            if structure_confirmed:
+                                ACE_LOGGER.warning(
+                                    "[ACE提示词] 严格模式下结构（段落标签/顺序/每段句数/每句字数）"
+                                    "仍未对齐（%s）；不再输出错误结构，改为去掉结构标签只返回歌词正文：%s",
+                                    detail,
+                                    metric_hint[:600],
+                                )
+                                lyrics = composer.lyrics_strip_structure(lyrics)
+                            else:
+                                ACE_LOGGER.warning(
+                                    "[ACE提示词] 严格模式下纯歌词的%s仍未对齐（%s）；"
+                                    "重试次数已用完，保留当前无结构纯歌词返回",
+                                    scope_desc,
+                                    detail,
+                                )
+                    word_lines = sum(
+                        1
+                        for line in lyrics.split("\n")
+                        if line.strip() and not composer.ACE_LYRIC_TAG_RE.match(line.strip())
+                    )
+                    ACE_LOGGER.info(
+                        "[ACE提示词] 生成成功：Caption %d 字符，Lyrics %d 字符 / %d 句，总耗时 %.1f 秒",
+                        len(caption),
+                        len(lyrics),
+                        word_lines,
+                        time.time() - started_at,
+                    )
                     return (caption, lyrics, float(目标时长秒))
                 except Exception as exc:  # noqa: BLE001 - retry on any parse/validate error
                     last_error = exc
+                    ACE_LOGGER.warning(
+                        "[ACE提示词] 第 %d/%d 次生成失败或需重试：%s",
+                        attempt + 1,
+                        int(重试次数) + 1,
+                        exc,
+                    )
                     if caption_only:
                         correction = (
                             f"上一次输出无效：{exc}。请只输出一个 JSON 对象："
                             "{\"Caption\": \"<非空英文声音描述>\"}，不要 Lyrics 字段、"
                             "占位符或解释。"
                         )
-                    elif 制作类型 == "翻唱" and "空歌词" in str(exc):
-                        correction = (
-                            "上一次输出违反了翻唱规则：Lyrics 不能为空。"
-                            "请重新只输出一个 JSON 对象，Lyrics 必须是带 [Verse]/[Chorus] "
-                            "等结构标签的中文唱词，段落数、每段行数与思路里的原曲结构一致。"
+                    elif "过于相似" in str(exc) or "照抄" in str(exc):
+                        lyrics_rule = (
+                            "段落标签/顺序/每段句数对齐已确认的结构模板，每句字数落在模板允许范围，"
+                            if structure_confirmed
+                            else "不要输出任何结构标签，保持与原歌词相同的句数，每句字数落在模板允许范围，只输出纯歌词正文，每句一行，"
                         )
+                        correction = (
+                            "上一次输出把原曲歌词的句子照搬了进来，违反二创规则。"
+                            "请重新只输出一个 JSON 对象：Lyrics 必须紧扣『主题思想』写全新的词，"
+                            + lyrics_rule
+                            + "但不得复用原曲歌词或任何现成歌曲的字句。"
+                        )
+                    elif 制作类型 == "翻唱" and "空歌词" in str(exc):
+                        if plain_lyrics:
+                            correction = (
+                                "上一次输出违反了翻唱规则：Lyrics 不能为空，也不能只有结构标签。"
+                                "请重新只输出一个 JSON 对象，Lyrics 必须是紧扣主题思想的纯歌词正文，"
+                                "每句独占一行，不要输出任何 [Verse]/[Chorus] 等结构标签。"
+                            )
+                        else:
+                            correction = (
+                                "上一次输出违反了翻唱规则：Lyrics 不能为空。"
+                                "请重新只输出一个 JSON 对象，Lyrics 必须是带 [Verse]/[Chorus] "
+                                "等结构标签的中文唱词，段落数、每段行数与思路里的原曲结构一致。"
+                            )
                     else:
+                        lyrics_rule = (
+                            "Lyrics 必须保留与已确认原曲结构一致的段落标签与每段句数，每句字数落在模板允许范围；"
+                            if structure_confirmed
+                            else (
+                                "Lyrics 只输出纯歌词正文，每句一行，不要任何结构标签；"
+                                "必须保持与原歌词相同的句数，每句字数落在模板允许范围；"
+                                if strict and 制作类型 == "翻唱" and reference_lyrics
+                                else "Lyrics 只输出纯歌词正文，每句一行，不要任何结构标签；"
+                            )
+                        )
                         correction = (
                             f"上一次输出无效：{exc}。请重新只输出一个 JSON 对象："
-                            "Caption 必须是非空英文声音描述，Lyrics 必须是带结构标签的实际唱词；"
-                            "禁止用 ... 等省略号或占位符代替内容。"
+                            "Caption 必须是非空英文声音描述，Lyrics 必须是实际唱词；"
+                            + lyrics_rule
+                            + "禁止用 ... 等省略号或占位符代替内容。"
                         )
                     messages.append({"role": "user", "content": correction})
             snippet = last_raw[:500].replace("\n", "\\n") if last_raw else "<空>"
+            ACE_LOGGER.error(
+                "[ACE提示词] 生成失败（重试 %d 次后仍未通过）：%s",
+                重试次数,
+                last_error,
+            )
             raise RuntimeError(
                 f"生成 Caption/Lyrics 失败（重试 {重试次数} 次后）：{last_error}。"
                 f"模型原始输出片段：{snippet}"
             )
         finally:
-            release_resources()
+            ACE_LOGGER.info(
+                "[ACE提示词] 执行结束，卸载本地大模型并释放显存（总耗时 %.1f 秒）",
+                time.time() - started_at,
+            )
+            if use_strata and server is not None:
+                server.release()
+            else:
+                release_resources()
 
 
 class YuE2LlamaParams:
@@ -1205,7 +1619,7 @@ class AceCoverLrcToStructuredLyrics:
                     {
                         "default": "",
                         "multiline": False,
-                        "tooltip": "接『ACE翻唱：MP3转ABC与plan』的 caption 输出即可：里面含『原曲结构（由ABC提取）：intro 2小节 / verse 4小节 ...』。留空则按LRC静音间隔粗分。",
+                        "tooltip": "接『ACE翻唱：MP3转ABC与plan』的『原曲结构』（结构提示）输出即可：里面含『原曲结构（由ABC提取）：intro 2小节 / verse 4小节 ...』。留空或解析不到结构时视为未确认：只输出纯歌词，不添加结构标签。",
                     },
                 ),
                 "bpm": ("INT", {"default": 0, "min": 0, "max": 300, "step": 1,
@@ -1219,8 +1633,10 @@ class AceCoverLrcToStructuredLyrics:
                     {
                         "default": True,
                         "tooltip": (
-                            "开启（默认）：提示词优化器会逐字保留这份结构歌词，段落/行数/字数完全一致，"
-                            "不允许加词改词；关闭：只把原歌词当主题/情绪参考，可自由改写。"
+                            "开启（默认）：结构已确认时，把结构歌词当已确认结构模板（段落标签、顺序、每段句数对齐），"
+                            "并按『主题思想』二创新歌词；结构未确认时不添加任何结构标签，只输出纯歌词正文；"
+                            "两种模式都不允许照抄原词。"
+                            "关闭：只把原歌词当主题/情绪参考，可自由改写段落、字数与句式。"
                             "把本节点的『严格约束』输出接到提示词合成器的同名输入即可生效。"
                         ),
                     },
@@ -1235,7 +1651,8 @@ class AceCoverLrcToStructuredLyrics:
     DESCRIPTION = (
         "下载来的LRC通常只有时间轴没有段落标签。本节点利用ABC转谱得到的段落/小节数与BPM，"
         "按时间戳把每句歌词归到对应段落，输出带 [Verse]/[Chorus] 标签、可直接喂给 ACE 提示词合成器的 txt。"
-        "『严格约束』输出随开关切换，接到提示词合成器的同名输入即可控制是否逐字保留这份歌词。"
+        "若没有可解析的 ABC 段落结构（无法确认原曲结构），则不猜测标签，只输出纯歌词正文。"
+        "『严格约束』输出随开关切换，接到提示词合成器的同名输入即可控制是否按结构二创新歌词（而非照抄原词）。"
     )
 
     @classmethod
@@ -1276,7 +1693,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "YuE2PromptComposer": "YuE2 提示词合成器",
     "YuE2LlamaParams": "YuE2 LLAMA参数",
-    "AceMusicPromptComposer": "ACE 提示词合成器",
+    "AceMusicPromptComposer": "ACE 提示词合成器（Windows）",
     "AceLlamaParams": "ACE LLAMA参数",
     "TextJoinWithSource": "带来源拼接文本",
     "AceCoverAudioToScorePlan": "ACE翻唱：MP3转ABC与plan",

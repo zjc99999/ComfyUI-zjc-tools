@@ -276,6 +276,12 @@ class LlamaServer:
     parallel: int = 1
     image_min_tokens: int = 1024
     image_max_tokens: int = 1024
+    # Optional callable(message) used by nodes to show progress while a model
+    # is being loaded (llama-server startup / GGUF load can take minutes).
+    progress: object | None = None
+    # "server" = 外部 llama-server.exe；"python" = ComfyUI 进程内 llama-cpp-python；
+    # "auto" = 旧行为（优先外部 llama-server，缺运行时回退内嵌）。
+    backend_mode: str = "auto"
 
     def __post_init__(self) -> None:
         # Launch parameters are supplied by the LLAMA_PARAMS node (or defaults).
@@ -297,17 +303,25 @@ class LlamaServer:
         self.image_max_tokens = p["image_max_tokens"]
         self.extra_args: list[str] = p["extra_args"]
         self.llama_kwargs: dict = p["llama_kwargs"]
-        try:
-            self.executable, self.library_dirs = _runtime_spec()
-            self.mode = "server"
-        except RuntimeError:
-            # Instance has llama_cpp_python in its embedded Python but no
-            # qwen-h3-prompt/llama-server.exe. Fall back to an in-process
-            # Llama served over a tiny stdlib HTTP shim so the rest of the
-            # node (chat/_request) needs no changes.
+        mode = str(self.backend_mode or "auto").strip().lower()
+        if mode in ("python", "embedded", "in-process", "comfyui"):
+            mode = "python"
+        elif mode in ("server", "external"):
+            mode = "server"
+        else:
+            mode = "auto"
+        self.backend_mode = mode
+
+        def _enable_python_backend() -> None:
             try:
                 import llama_cpp  # noqa: F401
             except ImportError as exc:  # noqa: BLE001
+                if mode == "python":
+                    raise RuntimeError(
+                        "选择了『ComfyUI 内嵌（llama-cpp-python）』，但当前 ComfyUI 的 Python 环境"
+                        "没有安装 llama-cpp-python。请在 ComfyUI 的 Python 环境安装 "
+                        "llama-cpp-python，或把『LLM后端』切换为『外部 llama.cpp（llama-server.exe）』。"
+                    ) from exc
                 raise RuntimeError(
                     "没有找到 qwen-h3-prompt 的 llama-server，且当前 Python 环境也没有 llama_cpp。"
                     "请在 ComfyUI 的 Python 环境安装 llama-cpp-python 或安装 qwen-h3-prompt 节点。"
@@ -316,6 +330,24 @@ class LlamaServer:
             self.library_dirs = ()
             self.mode = "python"
             self.llama = None
+
+        if mode == "python":
+            _enable_python_backend()
+        else:
+            try:
+                self.executable, self.library_dirs = _runtime_spec()
+                self.mode = "server"
+            except RuntimeError as exc:
+                if mode == "server":
+                    raise RuntimeError(
+                        "LLM后端选择了『外部 llama.cpp（llama-server.exe）』，但找不到 llama-server "
+                        f"运行时：{exc}。请安装 qwen-h3-prompt 节点、在 llama_server_config.json 里"
+                        "配置 llama_server_path，或把『LLM后端』切换为『ComfyUI 内嵌（llama-cpp-python）』。"
+                    ) from exc
+                # auto（旧行为）：Instance has llama_cpp_python in its embedded
+                # Python but no qwen-h3-prompt/llama-server.exe. Fall back to an
+                # in-process Llama served over a tiny stdlib HTTP shim.
+                _enable_python_backend()
         self.port = self._free_port()
         self.process: subprocess.Popen | None = None
         self.log = None
@@ -344,6 +376,14 @@ class LlamaServer:
         self.log.flush()
         self.log.seek(0)
         return self.log.read().decode("utf-8", errors="replace")[-4000:]
+
+    def _emit_progress(self, message: str) -> None:
+        callback = getattr(self, "progress", None)
+        if callable(callback):
+            try:
+                callback(message)
+            except Exception:  # noqa: BLE001 - progress logging must never break loading
+                pass
 
     def _build_args(self) -> list[str]:
         args = [
@@ -380,6 +420,9 @@ class LlamaServer:
         if self.mode == "python":
             self._start_python()
             return
+        self._emit_progress(
+            f"正在启动 llama-server 并加载模型：{self.model.name}（首次加载可能需要 1~3 分钟）…"
+        )
         self.log = tempfile.TemporaryFile(mode="w+b")
         env = dict(os.environ)
         env["PATH"] = os.pathsep.join(str(p) for p in self.library_dirs) + os.pathsep + env.get("PATH", "")
@@ -388,7 +431,8 @@ class LlamaServer:
             options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.process = subprocess.Popen(
             self._build_args(),
-            cwd=str(SOURCE_NODE_ROOT),
+            # qwen-h3-prompt 节点可能未安装；此时用 llama-server 所在目录作为工作目录。
+            cwd=str(SOURCE_NODE_ROOT if SOURCE_NODE_ROOT.is_dir() else self.executable.parent),
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=self.log,
@@ -396,19 +440,33 @@ class LlamaServer:
             **options,
         )
         deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        next_report = 5.0
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(f"llama-server 启动失败：\n{self._log_tail()}")
             try:
                 self._request("GET", "/health", timeout=2.0)
+                self._emit_progress(
+                    f"llama-server 已就绪（模型加载完成，耗时 {time.monotonic() - started:.1f} 秒）"
+                )
                 return
             except (OSError, RuntimeError):
+                waited = time.monotonic() - started
+                if waited >= next_report:
+                    self._emit_progress(
+                        f"模型仍在加载中…已等待 {waited:.0f} 秒，请稍候（GGUF 正在读入显存/内存）"
+                    )
+                    next_report += 5.0
                 time.sleep(0.25)
         raise TimeoutError(f"llama-server 在 {timeout:.0f}s 内未就绪：\n{self._log_tail()}")
 
     def _start_python(self, timeout: float = 180.0) -> None:
         """Load llama_cpp.Llama in-process and serve the two endpoints we use."""
         import llama_cpp
+        self._emit_progress(
+            f"正在以 llama_cpp 进程内模式加载模型：{self.model.name}（加载完成前请稍候）…"
+        )
         from llama_cpp.llama_grammar import LlamaGrammar
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -488,7 +546,35 @@ class LlamaServer:
             kwargs["mmproj_path"] = str(self.mmproj)
         # fit/fit_target_mib are llama-server options with no direct Llama
         # equivalent; n_gpu_layers already controls VRAM split here.
-        httpd.llama = llama_cpp.Llama(**kwargs)
+        # Load the GGUF in a worker thread so the node can keep printing a
+        # "still loading…" heartbeat while llama_cpp reads the huge model.
+        loaded = threading.Event()
+        load_error: dict = {}
+
+        def _load_model() -> None:
+            try:
+                httpd.llama = llama_cpp.Llama(**kwargs)
+            except BaseException as exc:  # noqa: BLE001 - re-raised on main thread
+                load_error["error"] = exc
+            finally:
+                loaded.set()
+
+        loader = threading.Thread(target=_load_model, name="yue2-llama-loader", daemon=True)
+        load_started = time.monotonic()
+        loader.start()
+        next_report = 5.0
+        while not loaded.wait(0.5):
+            waited = time.monotonic() - load_started
+            if waited >= next_report:
+                self._emit_progress(
+                    f"模型仍在加载中…已等待 {waited:.0f} 秒，请稍候（GGUF 正在读入显存/内存）"
+                )
+                next_report += 5.0
+        if "error" in load_error:
+            raise load_error["error"]
+        self._emit_progress(
+            f"模型加载完成（耗时 {time.monotonic() - load_started:.1f} 秒），正在启动本地接口…"
+        )
         self.llama = httpd.llama
         self._httpd = httpd
         self._server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -595,7 +681,8 @@ class ServerManager:
                server.cache_type_v, server.parallel, server.image_min_tokens,
                server.image_max_tokens, tuple(server.extra_args),
                tuple(sorted(server.llama_kwargs.items())),
-               str(server.executable), server.mode, server.alias)
+               str(server.executable), server.mode, server.alias,
+               server.backend_mode)
         with LOCK:
             if self._server is not None and self._key == key and self._server.is_running:
                 return self._server

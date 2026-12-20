@@ -1,3 +1,6 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ace_cover_audio import (
     abc_structure_summary,
     build_plan,

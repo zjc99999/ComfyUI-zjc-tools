@@ -24,7 +24,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 | --- | --- |
 | `llama_runtime.py` | 新增 `JSON_GRAMMAR_ACE`、`JSON_GRAMMAR_ACE_CAPTION`、`ACE_MODEL_ALIAS`、`grammar_for_alias()`；`LlamaServer` 增加 `alias` 并据此选择 grammar；Manager key 纳入 alias；进程内 python shim 用 `LlamaGrammar.from_string()` 包装 GBNF，且 `chat()` 不再发送 `response_format`（会被 llama_cpp 用来覆盖 GBNF） |
 | `composer.py` | 新增 `ACE_*` 常量、语言表（ACE 官方 30 语种）、`ace_build_*_prompt()`、`ace_extract_json()`、`ace_validate_caption()`、`ace_validate_lyrics()`、`ace_parse_and_validate()`；校验器拒绝 `...` 占位符 |
-| `nodes.py` | 新增 `AceMusicPromptComposer` / `AceLlamaParams`；`_acquire()` 增加可选 alias 参数；翻唱严格模式走 caption-only grammar，歌词逐字取自 `参考歌词` |
+| `nodes.py` | 新增 `AceMusicPromptComposer` / `AceLlamaParams`；`_acquire()` 增加可选 alias 参数；翻唱严格模式按“已确认原结构则对齐，未确认则纯歌词无标签”生成二创新词 |
 | `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；LRC 时间轴解析与按 ABC 结构补结构标签 |
 | `web/ace_cover_lyrics_upload.js` | 两个 ACE 文件读取节点的「上传」按钮，上传到 `input/ace_lyrics/` 与 `input/ace_caption_lyrics/` |
 | `templates_ace/` | `歌曲创作.md` / `翻唱.md` / `纯音乐.md` |
@@ -44,14 +44,14 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 | --- | --- |
 | 歌曲创作 | 生成自由 Caption + 带结构标签歌词；plan/abc 交给 ACE 节点 6 |
 | 纯音乐 | Caption 只描述器乐；Lyrics 只输出标签行（ACE 内部转 `[Instrumental]`） |
-| 翻唱 | 生成风格与歌词；abc/plan 来自 `AceCoverAudioToScorePlan`。可把该节点的 `caption` 输出接到「思路」，让 LLM 按解析出的调性/速度/拍号生成 Caption。歌词是否逐字保留原文件取决于 `严格约束原歌词` 开关 |
+| 翻唱 | 生成风格与歌词；abc/plan 来自 `AceCoverAudioToScorePlan`。可把该节点的 `caption` 输出接到「思路」，让 LLM 按解析出的调性/速度/拍号生成 Caption。`严格约束原歌词` 开启且参考歌词有完整明确的段落标签时，按已确认结构对齐二创新词；结构无法确认时不要结构标签，但仍保持原歌词句数与每句字数允许范围（约 ±20%，至少 ±1 字），只输出纯歌词（不把原词正文喂给模型） |
 
 **翻唱的严格 / 宽松模式**：
 
 - `参考歌词`（可选 STRING）：原歌词 txt，可接 `AceCoverLoadLyricsTxt` / `AceCoverLoadCaptionLyricsTxt` / `AceCoverLrcToStructuredLyrics`。
 - `严格约束原歌词`（BOOLEAN，默认 `True`）：
-  - `True`：`caption_only = 制作类型 == "翻唱" and bool(reference_lyrics) and strict`。LLM 只生成 Caption（grammar `JSON_GRAMMAR_ACE_CAPTION`），Lyrics 直接取 `reference_lyrics` 经 `ace_validate_lyrics()` 校验，不经过 LLM；因此不会出现加词/改词。
-  - `False`：LLM 同时生成 Caption 与 Lyrics，`参考歌词` 仅作主题/情绪参考，字数、断句、段落不强制对齐。
+  - `True`：LLM 同时生成 Caption 与 Lyrics。若 `参考歌词` 含完整明确的 `[Verse]` 等段落标签（原曲结构已确认），只把段落/句数/每句字数范围统计成结构模板+ `主题思想` 交给模型，要求段落标签、顺序、每段句数对齐并原创新词，每句字数落在允许范围（约 ±20%，至少 ±1 字）；无法确认结构（纯歌词/无段落标签/无参考歌词）时，要求模型不输出任何结构标签，只输出纯歌词，校验时也会剥离标签，若有参考歌词还必须保持相同句数且每句字数落在同一允许范围。生成结果会被查重，三字片段重合≥35% 或最长相同片段≥16 字时判为照抄并重试；已确认结构重试后仍未对齐时，最终去掉结构标签只返回歌词正文，不输出错误结构；未确认结构的纯歌词重试后仍未对齐时保留无结构纯歌词并记录警告。
+  - `False`：LLM 同时生成 Caption 与 Lyrics，`参考歌词` 正文作为参考交给模型，字数、断句、段落不强制对齐。
 
 节点菜单分类：YuE2 两个节点为 `yue2 tools`，ACE 两个节点为 `ace tools`。`CATEGORY` 只影响 ComfyUI 菜单/搜索分组，工作流按类名引用节点，改分类不需要迁移旧工作流。
 
@@ -61,7 +61,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 - 不在提示词节点里做参考音频转谱：SheetSage2 转 ABC/plan 由独立的 `AceCoverAudioToScorePlan` 完成，提示词节点只消费其 `caption` 输出来生成风格与歌词。
 - 不做 DSH 插件封装：本目录仍是 ComfyUI 自定义节点包，没有 DSH manifest/tool/UI。
 - 不修改原 YuE2 节点的输出键、模板或校验规则。
-- 严格模式下不调用 LLM 生成歌词：歌词来自文件，避免任何生成式改写；Caption 仍由 LLM 生成。
+- 严格模式下不把原词正文喂给 LLM：歌词按结构模板+主题重新创作，并做原词查重防止照抄；Caption 与 Lyrics 均由 LLM 生成。
 - 不用 `response_format=json_object`：llama_cpp 会用它覆盖 GBNF，导致漏字段或 `...` 占位符。
 
 ## 5. 验证方式
@@ -70,4 +70,4 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 - 用桩模块注入 `comfy.model_management` / `folder_paths` 后导入包，检查 `NODE_CLASS_MAPPINGS` 及 `AceMusicPromptComposer.INPUT_TYPES()` 可构造。
 - 直接调用 `composer.ace_parse_and_validate()` 校验样例 JSON 的 Caption/Lyrics/4096 字符上限/纯音乐标签行为，以及 `...` 占位符被拒绝。
 - 离线测试：`python _ace_smoke_test.py`、`python _ace_cover_audio_test.py`、`python _ace_lrc_test.py`。
-- 端到端验证：用 `AceMusicPromptComposer`（制作类型=翻唱、严格模式、接 `参考歌词`）跑一次，确认输出 Caption 非空且 Lyrics 与原歌词逐行一致。
+- 端到端验证：用 `AceMusicPromptComposer`（制作类型=翻唱、严格模式、接 `参考歌词`）跑一次，确认：已确认结构时输出段落标签/顺序/每段句数与参考一致、每句字数落在允许范围；未确认结构时输出不含任何 `[...]` 结构标签的纯歌词，且句数与每句字数落在参考允许范围（重试次数用尽仍未对齐时保留当前无结构结果并记录警告）。

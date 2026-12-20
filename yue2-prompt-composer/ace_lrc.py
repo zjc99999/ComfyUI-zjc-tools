@@ -150,20 +150,24 @@ def lrc_to_structured_lyrics(
     meter: int = 4,
     duration: float = 0,
 ) -> str:
-    """Produce ACE-ready lyrics with [Section] tags from a timestamp-only LRC."""
+    """Produce ACE-ready lyrics from a timestamp-only LRC.
+
+    Only an explicit ABC ``structure`` counts as a confirmed section layout.
+    Without it the structure is unknown, so return plain lyric lines and do
+    not guess [Verse]/[Chorus] tags (the composer will align only when the
+    structure can actually be confirmed).
+    """
     entries = parse_lrc(lrc_text)
     if not entries:
         return ""
 
     sections = parse_structure(structure)
     if not sections:
-        sections = _fallback_blocks(entries)
-        # Fallback counts are lines, not bars; bpm timing does not apply.
-        bpm = 0
+        return "\n".join(text for _stamp, text in entries)
 
     total_bars = sum(bars for _label, bars in sections)
     if total_bars <= 0:
-        return ""
+        return "\n".join(text for _stamp, text in entries)
 
     last_stamp = entries[-1][0]
     if bpm and bpm > 0:
@@ -183,16 +187,23 @@ def lrc_to_structured_lyrics(
             timeline.append((label, cursor, end))
             cursor = end
 
-    buckets: dict[str, list[str]] = {}
+    # Key buckets by section INDEX, not label: a song often repeats the same
+    # label (e.g. [Verse] ... [Chorus] ... [Verse] ... [Chorus]).  Keying by
+    # label merged separate sections and duplicated their lines in every
+    # occurrence, which made the reference structure twice as long as the
+    # actual lyric and caused the composer's output to look "misaligned".
+    buckets: dict[int, list[str]] = {}
     for stamp, text in entries:
-        for label, start, end in timeline:
-            if start <= stamp < end or (stamp >= timeline[-1][1] and label == timeline[-1][0]):
-                buckets.setdefault(label, []).append(text)
+        for index, (label, start, end) in enumerate(timeline):
+            if start <= stamp < end or (
+                stamp >= timeline[-1][1] and index == len(timeline) - 1
+            ):
+                buckets.setdefault(index, []).append(text)
                 break
 
     blocks = []
-    for label, _start, _end in timeline:
-        lines = buckets.get(label)
+    for index, (label, _start, _end) in enumerate(timeline):
+        lines = buckets.get(index)
         if not lines:
             continue
         blocks.append(f"[{label}]\n" + "\n".join(lines))
@@ -204,7 +215,7 @@ def structure_debug(lrc_text: str, structure: str, bpm: float = 0, meter: int = 
     entries = parse_lrc(lrc_text)
     sections = parse_structure(structure)
     if not sections:
-        sections = _fallback_blocks(entries)
+        return "未确认原曲结构（没有可用的 ABC 段落信息）：输出纯歌词，不添加结构标签。"
     total_bars = sum(bars for _label, bars in sections) or 1
     total_seconds = float(duration) if duration and duration > 0 else (entries[-1][0] + 2.0 if entries else 0.0)
     lines = []

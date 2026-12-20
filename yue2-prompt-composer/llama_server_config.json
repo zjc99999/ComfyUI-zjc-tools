@@ -1,5 +1,5 @@
 {
   "_说明": "llama 运行时配置。llama_server_path=自定义 llama-server.exe 路径（空=用 qwen-h3-prompt/进程内 python）；library_dirs=DLL 搜索目录。llama 启动参数（ctx/threads/flash-attn/kv/parallel/fit/extra_args/llama_kwargs 等）已改到画布上的『YuE2 LLAMA参数』节点设置，这里只放运行时路径。改完重启 ComfyUI。",
-  "llama_server_path": "",
-  "library_dirs": []
+  "llama_server_path": "D:\\Ai\\llamacpp\\llama-server.exe",
+  "library_dirs": ["D:\\Ai\\llamacpp"]
 }

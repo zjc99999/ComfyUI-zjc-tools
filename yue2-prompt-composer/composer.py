@@ -234,17 +234,19 @@ def ace_language_spec(language: str) -> tuple[str, str, str]:
     return ACE_LANGUAGE_SPECS.get(str(language), ACE_LANGUAGE_SPECS["跟随思路"])
 
 
-def lyrics_metric_hint(reference_lyrics: str) -> str:
-    """Build a per-line syllable/count template from reference lyrics.
+def _lyrics_sections(lyrics: str) -> tuple[bool, list[tuple[str, list[int]]]]:
+    """Parse explicit ``[Section]`` layout from lyrics.
 
-    Chinese cover lyrics must match the original line count and rough syllable
-    count, otherwise the ACE score cannot be sung cleanly.  This turns a pasted
-    original-lyrics txt into a compact section -> per-line character-count map
-    that the LLM can follow without copying the original words verbatim.
+    Returns ``(confirmed, [(label, line_char_counts), ...])``.  A structure is
+    confirmed only when at least one tagged section has lyric lines AND every
+    lyric line sits under an explicit tag (no untagged lines before the first
+    tag).  This is how the composer tells a known song layout apart from plain
+    lyrics whose structure cannot be verified.
     """
     sections: list[tuple[str, list[int]]] = []
-    current = "Verse"
-    for raw in str(reference_lyrics or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    current: str | None = None
+    has_untagged = False
+    for raw in str(lyrics or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = raw.strip()
         if not line:
             continue
@@ -252,60 +254,226 @@ def lyrics_metric_hint(reference_lyrics: str) -> str:
             current = line.strip("[] ").strip() or "Verse"
             sections.append((current, []))
             continue
-        # Count singable units: CJK chars, letters and digits; ignore punctuation.
+        count = len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", line))
+        if not count:
+            continue
+        if current is None:
+            has_untagged = True
+        else:
+            sections[-1][1].append(count)
+    sections = [(label, counts) for label, counts in sections if counts]
+    return bool(sections) and not has_untagged, sections
+
+
+def lyrics_has_confirmed_structure(lyrics: str) -> bool:
+    """True when lyrics carry a complete explicit section structure."""
+    return _lyrics_sections(lyrics)[0]
+
+
+def lyrics_line_tolerance(count: int) -> int:
+    """Allowed per-line character deviation: about 20%, never below 1 char."""
+    return max(1, int(max(1, int(count)) * 0.2 + 0.5))
+
+
+def _lyric_line_counts(lyrics: str) -> list[int]:
+    """Character counts of every non-empty lyric line, ignoring [Section] tags."""
+    counts: list[int] = []
+    for raw in str(lyrics or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        if not line or ACE_LYRIC_TAG_RE.match(line):
+            continue
         count = len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", line))
         if count:
-            if not sections:
-                sections.append((current, []))
-            sections[-1][1].append(count)
-    if not sections:
-        return ""
-    lines = []
-    for label, counts in sections:
-        if not counts:
-            continue
-        lines.append(
-            f"[{label}] " + "；".join(f"第{i}句{n}字" for i, n in enumerate(counts, 1))
+            counts.append(count)
+    return counts
+
+
+def _line_allowed_range(count: int) -> tuple[int, int]:
+    tol = lyrics_line_tolerance(count)
+    return max(1, count - tol), count + tol
+
+
+def _line_metric_text(index: int, count: int) -> str:
+    low, high = _line_allowed_range(count)
+    return f"第{index}句{count}字（允许{low}–{high}字）"
+
+
+def lyrics_metric_hint(reference_lyrics: str) -> str:
+    """Build a per-line count template from reference lyrics.
+
+    - Confirmed structure: section labels + per-line counts with allowed ranges.
+    - Plain lyrics (structure unconfirmed): no section labels, but keep the
+      same line count and per-line count ranges so strict cover lyrics still
+      follow the original song's phrasing.
+    """
+    confirmed, sections = _lyrics_sections(reference_lyrics)
+    if confirmed:
+        lines = []
+        for label, counts in sections:
+            lines.append(
+                f"[{label}] " + "；".join(
+                    _line_metric_text(i, n) for i, n in enumerate(counts, 1)
+                )
+            )
+        if not lines:
+            return ""
+        return (
+            "原歌词结构模板（已确认的段落结构：段落标签、顺序、段落数、每段句数必须逐项对齐；"
+            "每句字数必须落在括号内的允许范围（约 ±20%，至少 ±1 字），不必与原文用词相同。"
+            "注意这是统计表，不是歌词正文——输出 Lyrics 时每句必须独占一行，"
+            "禁止用斜杠或竖线把多句拼在同一行，也不要写出字数标注）：\n"
+            + "\n".join(lines)
         )
-    if not lines:
+    plain_counts = _lyric_line_counts(reference_lyrics)
+    if not plain_counts:
         return ""
+    lines = [_line_metric_text(i, n) for i, n in enumerate(plain_counts, 1)]
     return (
-        "原歌词字数/断句模板（仅供统计：段落数、每段句数与每句字数都要对齐，允许换词；"
-        "注意这是统计表，不是歌词排版——输出 Lyrics 时每句必须独占一行，"
-        "禁止用斜杠或竖线把多句拼在同一行，也不要写出字数标注）：\n"
+        "原歌词逐句字数模板（未确认段落结构：不要输出 [Verse]/[Chorus]/[Intro] 等"
+        "任何结构标签，也不要自行分段；必须保持与原歌词相同的句数，每句歌词独占一行；"
+        "每句字数必须落在括号内的允许范围（约 ±20%，至少 ±1 字）。"
+        "注意这是统计表，不是歌词正文——输出 Lyrics 时禁止写出字数标注，"
+        "禁止用斜杠或竖线把多句拼在同一行）：\n"
         + "\n".join(lines)
     )
 
 
+def lyrics_singable_body(lyrics: str) -> str:
+    """Return the singable characters of a lyrics body (structure tags removed)."""
+
+    lines: list[str] = []
+    for raw in str(lyrics or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        if not line or ACE_LYRIC_TAG_RE.match(line):
+            continue
+        lines.append(line)
+    return "".join(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", "\n".join(lines))).lower()
+
+
+def lyrics_copy_similarity(reference_lyrics: str, lyrics: str) -> tuple[float, int]:
+    """Measure how much ``lyrics`` copies ``reference_lyrics`` verbatim.
+
+    Returns ``(shared_trigram_ratio, longest_common_run)``:
+
+    - ``shared_trigram_ratio`` is the fraction of the generated lyrics' character
+      trigrams that also appear in the reference (tags/punctuation ignored).
+    - ``longest_common_run`` is the longest shared substring in singable chars.
+
+    Strict 二创 mode uses these numbers to reject outputs that echo the original
+    words instead of writing new lyrics for the requested theme.
+    """
+    ref = lyrics_singable_body(reference_lyrics)
+    got = lyrics_singable_body(lyrics)
+    if not ref or not got:
+        return 0.0, 0
+    if len(got) >= 3 and len(ref) >= 3:
+        ref_grams = {ref[i:i + 3] for i in range(len(ref) - 2)}
+        got_grams = [got[i:i + 3] for i in range(len(got) - 2)]
+        ratio = sum(1 for gram in got_grams if gram in ref_grams) / len(got_grams)
+    else:
+        ratio = 0.0
+
+    def has_common_run(length: int) -> bool:
+        if len(got) < length or len(ref) < length:
+            return False
+        ref_parts = {ref[i:i + length] for i in range(len(ref) - length + 1)}
+        return any(got[i:i + length] in ref_parts for i in range(len(got) - length + 1))
+
+    low, high, run = 1, min(len(ref), len(got)), 0
+    while low <= high:
+        mid = (low + high) // 2
+        if has_common_run(mid):
+            run = mid
+            low = mid + 1
+        else:
+            high = mid - 1
+    return ratio, run
+
+
+# Copy-detection thresholds tuned on real 二创 output: a genuine rewrite keeps
+# the original format but shares only ~20% of trigrams / ~10-char runs, while a
+# verbatim echo scores ratio 1.0 / hundreds of chars.
+LYRICS_COPY_RATIO_LIMIT = 0.35
+LYRICS_COPY_RUN_LIMIT = 16
+
+
+def lyrics_looks_copied(reference_lyrics: str, lyrics: str) -> tuple[bool, float, int]:
+    """Return ``(copied, shared_trigram_ratio, longest_common_run)``."""
+    ratio, run = lyrics_copy_similarity(reference_lyrics, lyrics)
+    return ratio >= LYRICS_COPY_RATIO_LIMIT or run >= LYRICS_COPY_RUN_LIMIT, ratio, run
+
+
+def lyrics_metric_mismatches(
+    reference_lyrics: str, lyrics: str, require_structure: bool | None = None
+) -> list[str]:
+    """Return human-readable reasons when generated lyrics miss the template.
+
+    ``require_structure=None`` follows the reference: confirmed references
+    compare section labels/order/section line counts and per-line character
+    ranges; plain references compare line count and per-line character ranges
+    without requiring any structure tags.  Pass ``False`` explicitly to compare
+    a tag-free result against a reference whose text may still contain tags.
+    """
+    ref_confirmed, ref_sections = _lyrics_sections(reference_lyrics)
+    if require_structure is None:
+        require_structure = ref_confirmed
+    if require_structure:
+        if not ref_confirmed:
+            return ["参考歌词没有已确认的段落结构"]
+        got_confirmed, got_sections = _lyrics_sections(lyrics)
+        if not got_confirmed:
+            return ["生成歌词缺少完整、明确的段落结构标签"]
+        if len(ref_sections) != len(got_sections):
+            return [
+                f"段落数不同：原曲 {len(ref_sections)} 段，生成 {len(got_sections)} 段"
+            ]
+        details: list[str] = []
+        for (ref_label, ref_counts), (got_label, got_counts) in zip(ref_sections, got_sections):
+            if ref_label.lower() != got_label.lower():
+                details.append(f"段落标签不同：原曲 [{ref_label}]，生成 [{got_label}]")
+                continue
+            if len(ref_counts) != len(got_counts):
+                details.append(
+                    f"[{ref_label}] 句数不同：原曲 {len(ref_counts)} 句，生成 {len(got_counts)} 句"
+                )
+                continue
+            for line_no, (ref_count, got_count) in enumerate(zip(ref_counts, got_counts), 1):
+                low, high = _line_allowed_range(ref_count)
+                if not low <= got_count <= high:
+                    details.append(
+                        f"[{ref_label}] 第{line_no}句字数超出范围：原 {ref_count} 字"
+                        f"（允许 {low}–{high} 字），生成 {got_count} 字"
+                    )
+        return details
+    ref_counts = _lyric_line_counts(reference_lyrics)
+    got_counts = _lyric_line_counts(lyrics)
+    if len(ref_counts) != len(got_counts):
+        return [f"句数不同：原曲 {len(ref_counts)} 句，生成 {len(got_counts)} 句"]
+    details = []
+    for line_no, (ref_count, got_count) in enumerate(zip(ref_counts, got_counts), 1):
+        low, high = _line_allowed_range(ref_count)
+        if not low <= got_count <= high:
+            details.append(
+                f"第{line_no}句字数超出范围：原 {ref_count} 字"
+                f"（允许 {low}–{high} 字），生成 {got_count} 字"
+            )
+    return details
+
+
 def lyrics_metric_mismatch(reference_lyrics: str, lyrics: str) -> bool:
-    """True when generated lyrics don't follow the reference section/line metrics."""
+    """True when generated lyrics miss the reference section/line/count layout."""
+    return bool(lyrics_metric_mismatches(reference_lyrics, lyrics))
 
-    def parse(text: str) -> list[tuple[str, list[int]]]:
-        out: list[tuple[str, list[int]]] = []
-        label = "Verse"
-        for raw in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-            line = raw.strip()
-            if not line:
-                continue
-            if ACE_LYRIC_TAG_RE.match(line):
-                label = line.strip("[] ").strip() or "Verse"
-                out.append((label, []))
-                continue
-            count = len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", line))
-            if count:
-                if not out:
-                    out.append((label, []))
-                out[-1][1].append(count)
-        return [(label, counts) for label, counts in out if counts]
 
-    ref = parse(reference_lyrics)
-    got = parse(lyrics)
-    if not ref or not got or len(ref) != len(got):
-        return True
-    for (ref_label, ref_counts), (got_label, got_counts) in zip(ref, got):
-        if ref_label.lower() != got_label.lower() or ref_counts != got_counts:
-            return True
-    return False
+def lyrics_strip_structure(lyrics: str) -> str:
+    """Remove [Section] tag lines, returning plain one-line-per-lyric text."""
+    out: list[str] = []
+    for raw in str(lyrics or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip()
+        if not line or ACE_LYRIC_TAG_RE.match(line):
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def ace_build_system_prompt(mode: str, language: str) -> str:
@@ -446,7 +614,7 @@ def _ace_normalize_lyrics(lines: list[str]) -> str:
     return "\n".join(out)
 
 
-def ace_validate_lyrics(lyrics, mode: str) -> str:
+def ace_validate_lyrics(lyrics, mode: str, require_structure: bool = True) -> str:
     text = str(lyrics or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if mode == "纯音乐":
         # Same rule as the bundled web UI: keep only bracketed structure lines.
@@ -477,17 +645,21 @@ def ace_validate_lyrics(lyrics, mode: str) -> str:
                 f"歌词一行只能写一句；不要用 / 或 | 把多句拼在同一行，也不要写字数标注：{line}"
             )
         word_lines += 1
-    if tag_count == 0:
+    if tag_count == 0 and require_structure:
         raise ValueError("ACE 歌词缺少结构标签（如 [Verse]），请把标签单独写成一行")
     if word_lines == 0:
         raise ValueError("歌词只有结构标签没有唱词；纯音乐请选制作类型『纯音乐』")
     return _ace_normalize_lyrics(lines)
 
 
-def ace_parse_and_validate(text: str, mode: str) -> tuple[str, str]:
+def ace_parse_and_validate(
+    text: str, mode: str, require_structure: bool = True
+) -> tuple[str, str]:
     data = ace_extract_json(text)
     caption = ace_validate_caption(_ace_get(data, "Caption", "caption", "style"), mode)
-    lyrics = ace_validate_lyrics(_ace_get(data, "Lyrics", "lyrics"), mode)
+    lyrics = ace_validate_lyrics(
+        _ace_get(data, "Lyrics", "lyrics"), mode, require_structure=require_structure
+    )
     total = len(caption) + len(lyrics)
     if total > ACE_MAX_PROMPT_CHARS:
         raise ValueError(

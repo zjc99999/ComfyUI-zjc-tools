@@ -30,7 +30,9 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 
 ## 新增 ACE 节点
 
-画布上会同时出现 **ACE 提示词合成器** 与 **ACE LLAMA参数**，与 YuE2 两个节点并存。ACE 节点输出 `Caption` / `Lyrics` / `时长`，连到 ACE 基础生成工作流即可；模板在 `templates_ace/`，不需要额外 Python 依赖。契约与边界见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
+画布上会同时出现 **ACE 提示词合成器（Windows）** 与 **ACE LLAMA参数**，与 YuE2 两个节点并存。ACE 节点输出 `Caption` / `Lyrics` / `时长`，连到 ACE 基础生成工作流即可；模板在 `templates_ace/`，不需要额外 Python 依赖。契约与边界见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
+
+> **平台说明**：当前 ACE 提示词合成器在节点名与描述中标记为 **Windows 专用**。它默认读取 Windows 路径的 `llama_server_config.json`、`model_paths.json` 与 `llama-server.exe`，Qwen4 Strata 后端还依赖 PowerShell；如果把节点目录直接同步到 Ubuntu 而不修改这些路径/运行时配置，会报找不到 llama-server 或模型。内部类型 ID 仍为 `AceMusicPromptComposer`，旧工作流可继续加载。
 
 ## 新增通用文本拼接节点
 
@@ -52,9 +54,9 @@ https://huggingface.co/Comfy-Org/YuE2/resolve/main/audio_encoders/sheetsage2_bf1
 
 - **ACE翻唱：读取歌词TXT**（`AceCoverLoadLyricsTxt`）：从 `ComfyUI/input` 列 `.txt`/`.lrc`，节点上有 **「上传」按钮**可直接上传到 `input/ace_lyrics/` 并自动选中；输出 `参考歌词` 给提示词合成器的同名输入。
 - **ACE翻唱：读取风格与歌词TXT**（`AceCoverLoadCaptionLyricsTxt`）：从 `ComfyUI/output` 与 `ComfyUI/input` 列 `.txt`/`.md`，同样有 **「上传」按钮**（上传到 `input/ace_caption_lyrics/`）。按 `【1. 歌曲风格】` / `【2. 歌词】` 标注拆成 `caption`/`lyrics`，并输出 `已有文件` 用于路由：`True` 直接用读到的文件，`False` 走提示词优化器重新生成。默认值为 `<不读取文件（走提示词优化器重新生成）>`，不会误读文件。
-- **ACE翻唱：LRC转结构歌词**（`AceCoverLrcToStructuredLyrics`）：把带时间戳的 LRC 按 ABC 段落补 `[Verse]`/`[Chorus]` 标签，新增 `严格约束原歌词` 开关（默认 `True`），输出 `严格约束` 接到提示词合成器同名输入。
+- **ACE翻唱：LRC转结构歌词**（`AceCoverLrcToStructuredLyrics`）：把带时间戳的 LRC 按 ABC 段落补 `[Verse]`/`[Chorus]` 标签（同名段落按出现顺序独立分组）；若没有可解析的 ABC 段落结构（无法确认原曲结构），则不猜测标签，只输出纯歌词正文。新增 `严格约束原歌词` 开关（默认 `True`），输出 `严格约束` 接到提示词合成器同名输入。
 
-**严格模式**：`ACE 提示词合成器` 的 `严格约束原歌词` 默认 `True`。开启后 LLM 只生成 Caption，歌词逐字取自原歌词文件，杜绝翻唱时加词/改词；关闭后 LLM 同时生成 Caption 与歌词，原歌词只作参考。详见 README 第七、九节。
+**严格模式**：`ACE 提示词合成器` 的 `严格约束原歌词` 默认 `True`。开启后，若参考歌词含完整明确的段落标签（原曲结构已确认），只把段落/句数/每句字数范围作为“结构模板”喂给模型，模型按主题思想原创新歌词，段落标签/顺序/每段句数需对齐，每句字数需落在允许范围（约 ±20%，至少 ±1 字）；若无法确认结构，则不输出任何结构标签，但仍须保持原歌词相同句数与每句字数允许范围，只给纯歌词正文。两种模式都不让模型看到原词正文，生成结果若与原词高度相似会自动判重试；未对齐句数/字数也会自动重试。关闭后模型同时生成 Caption 与歌词，原歌词正文作为参考。详见 README 第七、九节。
 
 ## 验证
 
@@ -70,3 +72,11 @@ python _ace_lrc_test.py
 输出 `ACE adapter smoke test: PASS`、`ACE cover audio helper test: PASS`、`LRC structure test: PASS` 表示 ACE 节点注册、grammar、Caption/Lyrics 校验、YuE2 回归、带来源文本拼接、MP3→ABC/plan 头部解析，以及 LRC 时间轴解析/结构切分均通过。若系统 `python` 没有 numpy/Pillow，请用 ComfyUI 自带的 Python 环境跑 `_ace_smoke_test.py`。
 
 调试日志 `ace_prompt_debug.log`、`llama_server.log` 已在 `.gitignore` 中忽略，不会提交到仓库。
+
+## 新增 Strata 后端与 Qwen4 通用提示词优化器
+
+- 新增文件：`strata_runtime.py`（Strata 服务管理）、`qwen4_nodes.py`（`Qwen4StrataPromptOptimizer`）。
+- YuE2 / ACE 提示词合成器新增可选输入：`LLM后端`（三选一：`ComfyUI 内嵌（llama-cpp-python）` / `外部 llama.cpp（llama-server.exe）` / `Qwen4 Strata（本机便携版）`；默认按本机环境选择——有外部 llama-server 用外部，否则有 llama-cpp-python 用内嵌）、`Strata工具包目录`（默认 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`）、`Strata启动档位`（默认 `64k-df2`）、`Strata自动启动`、`Strata用后卸载`。
+- 使用 Strata 前会清空 ComfyUI 已加载模型/显存，并通过便携版 `core\Launcher.ps1` 启动/加载服务（`http://127.0.0.1:8095`），用后按需 `/unload`。
+- 更新时把 `strata_runtime.py`、`qwen4_nodes.py`、`nodes.py`、`__init__.py` 复制到 ComfyUI 实例并重启；`__init__.py` 已合并本扩展原有节点与 Qwen4 节点。
+- 验证：离线 `python -m py_compile strata_runtime.py qwen4_nodes.py nodes.py __init__.py`；在线可在画布中试跑节点（输出接 PreviewAny / SaveText）。
