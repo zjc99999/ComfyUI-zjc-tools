@@ -8,17 +8,22 @@
 
 ```
 ComfyUI-zjc-tools/
-├── README.md                   本说明
-├── yue2-prompt-composer/       YuE2 提示词合成器（style/歌词/时长生成）
+├── README.md                   本说明（插件清单）
+├── yue2-prompt-composer/       YuE2 / ACE 提示词合成器 + ACE 翻唱工具
 │   ├── README.md               每个工具自带完整说明文档
+│   ├── INSTALL.md              安装说明
+│   ├── ACE_ADAPTER.md          ACE 翻唱适配说明（严格翻唱模式、歌词上传/路由）
 │   ├── __init__.py
-│   ├── nodes.py
-│   ├── composer.py
-│   ├── llama_runtime.py
+│   ├── nodes.py                节点定义（YuE2 / ACE / ACE翻唱 / 歌词上传路由）
+│   ├── composer.py             prompt 合成逻辑
+│   ├── llama_runtime.py        本地 GGUF + llama.cpp 运行时
+│   ├── ace_cover_audio.py      MP3 → ABC/plan 音频转谱
+│   ├── ace_lrc.py              LRC → 结构歌词
 │   ├── model_paths.json
 │   ├── llama_server_config.json
-│   ├── INSTALL.md
-│   └── templates/
+│   ├── templates/              YuE2 提示词模板
+│   ├── templates_ace/          ACE 提示词模板
+│   └── web/                    前端扩展（歌词上传等）
 └── <下一个工具>/               后续插件照此格式新增
 ```
 
@@ -35,4 +40,4 @@ ComfyUI-zjc-tools/
 
 | 插件 | 说明 |
 | --- | --- |
-| [yue2-prompt-composer](yue2-prompt-composer/README.md) | 一句话思路 → YuE2 的 `style`（英文）/ `lyrics`（中英）/ `时长`（FLOAT）；本地 GGUF + llama.cpp，支持四类制作类型、全局 LLM 注册表、参考图、容错 JSON 解析。 |
+| [yue2-prompt-composer](yue2-prompt-composer/README.md) | 一套节点包三条生产线：① YuE2 提示词合成 → `style`（英文）/ `lyrics`（中英）/ `时长`（FLOAT）；② ACE Music V1 Flash 提示词合成 → Caption / Lyrics / 时长；③ ACE 翻唱 → MP3 转 ABC/plan（SheetSage2）、LRC 转结构歌词、严格翻唱模式与歌词上传/路由节点。共用本地 GGUF + llama.cpp 运行时，支持四类制作类型、全局 LLM 注册表、参考图与容错 JSON 解析。详见 [ACE_ADAPTER.md](yue2-prompt-composer/ACE_ADAPTER.md)。 |
