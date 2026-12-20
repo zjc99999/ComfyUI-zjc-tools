@@ -70,16 +70,78 @@ def parse_abc_header(abc: str) -> dict:
     }
 
 
-def default_caption(meta: dict, duration: float, mode: str) -> str:
-    """Fallback style caption when the user leaves the caption input empty."""
+_LANGUAGE_NAMES = {
+    "ar": "Arabic",
+    "bg": "Bulgarian",
+    "cs": "Czech",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fr": "French",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hu": "Hungarian",
+    "id": "Indonesian",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "ms": "Malay",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sv": "Swedish",
+    "th": "Thai",
+    "tl": "Filipino",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "vi": "Vietnamese",
+    "yue": "Cantonese",
+    "zh": "Chinese",
+}
+
+
+def _transcription_clause(meta: dict, duration: float, mode: str, language: str = "") -> str:
+    """The transcription-derived part of a caption: key/BPM/meter/mode/language/length."""
     key = meta.get("keyscale") or "the original key"
     bpm = meta.get("bpm") or "the original tempo"
     meter = meta.get("meter") or "the original meter"
     words = "melody and chords" if mode == "full" else "melody only"
-    return (
-        f"cover of a {key} song at {bpm} BPM in {meter} time, "
-        f"following the transcribed {words}, {duration:.1f} seconds long"
+    clause = (
+        f"{key} song at {bpm} BPM in {meter} time, "
+        f"following the transcribed {words}"
     )
+    code = (language or "").strip().split(",")[0].strip().lower()
+    if code and code not in ("auto", "unknown", "und", "zxx", "none", "null", "n/a"):
+        name = _LANGUAGE_NAMES.get(code, code)
+        clause += f", {name}-language vocals"
+    return f"{clause}, {duration:.1f} seconds long"
+
+
+def default_caption(meta: dict, duration: float, mode: str, language: str = "") -> str:
+    """Fallback style caption when the user leaves the caption input empty."""
+    return f"cover of a {_transcription_clause(meta, duration, mode, language)}"
+
+
+def compose_caption(caption: str, meta: dict, duration: float, mode: str, language: str = "") -> str:
+    """Combine the user's style caption with the transcribed song elements.
+
+    The user caption supplies the desired sound/style; the key, BPM, meter,
+    transcribed parts (melody/chords), language and duration are always
+    appended from the SheetSage2 result so they are never lost when the user
+    fills in a caption.
+    """
+    user = (caption or "").strip().rstrip(" ,.;，；。")
+    clause = _transcription_clause(meta, duration, mode, language)
+    if not user:
+        return f"cover of a {clause}"
+    return f"{user}, {clause}"
 
 
 def abc_structure_summary(abc: str) -> str:
@@ -87,38 +149,44 @@ def abc_structure_summary(abc: str) -> str:
 
     The ABC is written by ``sheetsage2_abc.score_to_abc``: every measure group
     starts with a ``% <structure label>`` comment, followed by a ``V: Vocal``
-    line with that group's music and a ``V: Ins`` line.  Counting the ``|``
-    barlines on the Vocal lines gives a compact "section -> bars" map that the
+    line with that group's music and a ``V: Ins`` line.  Counting the complete
+    measures on the Vocal lines gives a compact "section -> bars" map that the
     LLM can use to keep the generated lyrics structurally identical to the
     reference song (same number of sections and lines per section).
+
+    Multi-measure rests (``Z`` / ``Z4``) count as 1 / 4 measures, and inline
+    field lines such as ``M:2/4`` between ``V: Vocal`` and its music line do
+    not hide the following bars.
     """
     sections: list[list] = []
-    current = ""
-    lines = (abc or "").splitlines()
-    i = 0
-    while i < len(lines):
-        line = lines[i].strip()
+    voice = ""
+    for raw in (abc or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
         if line.startswith("%"):
             label = line[1:].strip()
-            if label and label != current:
+            if label and (not sections or sections[-1][0] != label):
                 sections.append([label, 0])
-                current = label
-            i += 1
             continue
-        if line.startswith("V: Vocal"):
-            bars = 0
-            j = i + 1
-            while j < len(lines):
-                part = lines[j].strip()
-                if not part or part.startswith(("V:", "%", "K:", "M:", "L:", "Q:")):
-                    break
-                bars += part.count("|")
-                j += 1
-            if sections:
-                sections[-1][1] += bars
-            i = j
+        if line.startswith("V:"):
+            voice = line[2:].strip().split()[0] if line[2:].strip() else ""
             continue
-        i += 1
+        if line.startswith(("X:", "T:", "M:", "L:", "Q:", "K:", "W:", "w:")):
+            continue
+        if voice.lower() != "vocal" or not sections:
+            continue
+        body = re.sub(r'"[^"]*"', "", line)
+        body = re.sub(r"(?<![A-Za-z])(?:M|L):\s*\d+/\d+\s*", "", body)
+        for part in body.split("|"):
+            part = part.strip()
+            if not part:
+                continue
+            zm = re.fullmatch(r"Z(\d*)", part)
+            if zm:
+                sections[-1][1] += int(zm.group(1) or 1)
+            else:
+                sections[-1][1] += 1
     return " / ".join(f"{label} {bars}小节" for label, bars in sections)
 
 
@@ -138,7 +206,7 @@ def _yaml_string(value: str) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def build_plan(caption: str, meta: dict, duration: float) -> str:
+def build_plan(caption: str, meta: dict, duration: float, language: str = "") -> str:
     """Build the small YAML mapping ACE Music Flash expects as its plan."""
     caption = (caption or "").strip()
     lines = []
@@ -151,4 +219,7 @@ def build_plan(caption: str, meta: dict, duration: float) -> str:
     if meta.get("timesignature"):
         lines.append(f"timesignature: {int(meta['timesignature'])}")
     lines.append(f"duration: {duration:.2f}")
+    language = (language or "").strip()
+    if language and language.lower() != "auto":
+        lines.append(f"language: {_yaml_string(language)}")
     return "\n".join(lines) + "\n"

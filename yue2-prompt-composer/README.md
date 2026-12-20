@@ -226,9 +226,10 @@ ComfyUI 内置 **SheetSage2AudioToABC** 只能把音频转成 ABC，没有音频
 
 - `audio`：接 **LoadAudio** 的 AUDIO 输出，MP3/WAV 均可（LoadAudio 会解码为 32-bit float）。
 - `音频编码器`：选 `sheetsage2_bf16.safetensors`。
-- `caption`：风格/思路描述；留空时自动根据调性、速度、拍号生成兜底描述。**无论是否填写，都会自动追加从 ABC 提取出的 `原曲结构（由ABC提取）：…小节`，供 LLM 对齐歌词段落。**
+- `caption`：符合官方 ACE Caption 模板的**纯风格/声音描述**。填写后，节点会把你输入的风格描述与转谱自动生成的原曲要素拼接，输出形如 `<你的caption>, A♭ major song at 62 BPM in 4/4 time, following the transcribed melody and chords, Chinese-language vocals, 205.4 seconds long`，不会丢失调性/速度/拍号/转谱方式/时长/语言；留空时自动生成 `cover of a ...` 兜底英文描述。本节点的 `caption` 输出和 `plan` 中的 caption 都不附加任何给 LLM 的中文说明——官方 `TextEncodeAceMusicFlash` 会把 plan 的 caption 同时嵌入音乐 token 和 caption 提示，混入说明文字会造成底噪/生成异常。
+- `language`（可选）：原歌词语言代码（官方取值如 `zh` / `yue` / `en` / `ja` / `ko`），填写后会写进 plan 的 `language` 字段，并在自动兜底 caption 中带上语言；官方编码器对非空歌词若未指定 language 会默认按 `en` 处理，中文歌建议填 `zh`（粤语 `yue`）。留空则不写该字段。
 - `mode`：`full` = 旋律+和弦（更贴近原曲）；`melody` = 仅旋律（伴奏自由度更高，对应 ComfyUI 内置节点的 `melody`）。
-- 输出：`abc`、`plan`、`duration`、`bpm`、`keyscale`、`timesignature`、`caption`。其中 `bpm/keyscale/timesignature` 从 ABC 头自动解析；`caption` 额外包含 ABC 段落结构（如 `intro 2小节 / verse 4小节 / chorus 4小节`）。
+- 输出：`abc`、`plan`、`duration`、`bpm`、`keyscale`、`timesignature`、`caption`、`structure_hint`。其中 `bpm/keyscale/timesignature` 从 ABC 头自动解析；`caption` 是纯风格描述；`structure_hint` 是从 ABC 提取的中文结构提示（如 `原曲结构（由ABC提取）：intro 2小节 / verse 4小节 / chorus 4小节`），只给 LRC 结构切分等本地节点使用，不进入 ACE 条件。
 
 ### 工作流接法
 
@@ -236,33 +237,36 @@ ComfyUI 内置 **SheetSage2AudioToABC** 只能把音频转成 ABC，没有音频
 LoadAudio ──AUDIO──> AceCoverAudioToScorePlan
                          ├── abc ──> TextEncodeAceMusicFlash.abc
                          ├── plan ──> TextEncodeAceMusicFlash.plan
-                         ├── caption ──> ACE 提示词合成器.思路（可选，供改写歌词）
+                         ├── caption ──> TextEncodeAceMusicFlash.caption（也可接提示词合成器.思路）
+                         ├── structure_hint ──> LRC转结构歌词.原曲结构
                          └── duration ──> 目标时长
 ```
 
 `plan` 是 ACE 期望的 YAML 映射，形如：
 
 ```yaml
-caption: "cover of a A♭ major song at 62 BPM in 4/4 time, following the transcribed melody and chords, 15.0 seconds long；原曲结构（由ABC提取）：intro 2小节 / verse 4小节 / chorus 4小节 / outro 2小节；歌词必须严格按此结构，段落数、每段句数与小节数对齐，不要自由加段或改长度。"
+caption: "cover of a A♭ major song at 62 BPM in 4/4 time, following the transcribed melody and chords, 15.0 seconds long"
 bpm: 62
 keyscale: A♭ major
 timesignature: 4
 duration: 205.42
+language: "zh"
 ```
 
 ### 输出项怎么接（逐项说明）
 
-节点共有 7 个输出；`ACE Music Flash Generate Music`（`TextEncodeAceMusicFlash`）的实际输入名是 `caption`、`lyrics`、`duration`、`plan_mode`、`plan`、`abc`、`use_abc`。
+节点共有 8 个输出；`ACE Music Flash Generate Music`（`TextEncodeAceMusicFlash`）的实际输入名是 `caption`、`lyrics`、`duration`、`plan_mode`、`plan`、`abc`、`use_abc`。
 
 | 本节点输出 | 含义 | 建议接法 |
 | --- | --- | --- |
 | `abc` | SheetSage2 转出的 ABC 乐谱，两声部 + 和弦 + 段落标记 | → `TextEncodeAceMusicFlash.abc`；`use_abc`（generate missing ABC）保持 `false` |
-| `plan` | 从 ABC 头生成的 YAML：caption/bpm/keyscale/timesignature/duration | → `TextEncodeAceMusicFlash` 的 `plan` 输入；先把 `plan_mode` 切到 **`use supplied plan`**，`plan` 输入框才会出现 |
+| `plan` | 从 ABC 头生成的 YAML：caption/bpm/keyscale/timesignature/duration，可选 language | → `TextEncodeAceMusicFlash` 的 `plan` 输入；先把 `plan_mode` 切到 **`use supplied plan`**，`plan` 输入框才会出现 |
 | `duration` | 音频实际秒数（采样数 ÷ 采样率） | → `TextEncodeAceMusicFlash.duration`，同时 → `Empty ACE Music Flash Latent Audio.seconds` |
 | `bpm` | 从 `Q:1/4=62` 解析出的速度 | 已写进 `plan`。当前 ACE 节点没有独立的 bpm 输入，这一路仅用于核对/保存文本 |
 | `keyscale` | 从 `K:Ab` 解析出的调性，如 `A♭ major` | 已写进 `plan`，同上仅用于核对/保存 |
 | `timesignature` | 从 `M:4/4` 解析出的分子，如 `4` | 已写进 `plan`，同上仅用于核对/保存 |
-| `caption` | 风格描述 + `原曲结构（由ABC提取）`，含调性/速度/拍号/段落小节数 | 推荐 → `ACE 提示词合成器.思路`（制作类型=翻唱），让 LLM 按结构改写成正式 Caption 并生成歌词；也可直接 → `TextEncodeAceMusicFlash.caption` |
+| `caption` | 符合官方模板的纯风格/声音描述；用户输入会与转谱要素（调性/BPM/拍号/转谱方式/语言/时长）拼接 | → `TextEncodeAceMusicFlash.caption`，或 → `ACE 提示词合成器.思路` |
+| `structure_hint` | 从 ABC 提取的中文结构提示 `原曲结构（由ABC提取）：…小节` | → `AceCoverLrcToStructuredLyrics.原曲结构`；不接 ACE 的 caption/plan |
 
 > `plan_mode=generate` 时 ACE 会自己生成 plan，此时你接进去的 `plan` 会被忽略；翻唱务必选 `use supplied plan`。
 > `bpm/keyscale/timesignature` 输出的是**解析结果**，方便核对转谱是否正确，并不是必须连的线。
@@ -271,11 +275,11 @@ duration: 205.42
 
 **要，但“一致”指的是结构一致，不一定是字面一致。** ACE 的 `lyrics` 输入会把歌词按 `[Verse]` / `[Chorus]` 等结构标签对齐到 ABC 的段落上；如果段落数、每段行数、每句音节数与原曲差太多，就会“唱不下”或串行。
 
-- **让大模型生成**：可以。用现有的 **ACE 提示词合成器**（`AceMusicPromptComposer`），制作类型选 `翻唱`，把本节点的 `caption` 输出接到它的 `思路`；其中 `原曲结构（由ABC提取）` 是硬约束，模板 `templates_ace/翻唱.md` 会强制歌词保持相同的段落顺序、每段行数与音节数。再把它的 `Lyrics` → `TextEncodeAceMusicFlash.lyrics`，`Caption` → `TextEncodeAceMusicFlash.caption`（想用本节点的兜底 caption 也可以）。
+- **让大模型生成**：可以。用现有的 **ACE 提示词合成器**（`AceMusicPromptComposer`），制作类型选 `翻唱`，把本节点的 `caption` 输出接到它的 `思路`；其中 `structure_hint` 输出是硬约束（`原曲结构（由ABC提取）`），可接到 `LRC转结构歌词.原曲结构` 或用于约束歌词保持相同的段落顺序、每段行数与音节数。再把它的 `Lyrics` → `TextEncodeAceMusicFlash.lyrics`，`Caption` → `TextEncodeAceMusicFlash.caption`（合成器输出的 Caption 不含结构提示，可直接用；单独跑翻唱工作流时可直接把风格输入节点或本节点 `caption` 接到 ACE 的 `caption`，不要再把中文结构提示混进 caption）。
 - **想要和原歌词一样的字数/断句（但换个词）**：把 **ACE 提示词合成器** 的 `严格约束原歌词` 设为 `False`（宽松模式），并给 `参考歌词` 接一段原歌词 txt。宽松模式下原歌词只作主题/情绪参考，字数、断句、段落不强制对齐。
 - **想要原曲原词（逐字不改）**：开启 **ACE 提示词合成器** 的 `严格约束原歌词`（默认 `True`），并给 `参考歌词` 接原歌词 txt（带 `[Verse]` / `[Chorus]` 结构标签）。此时 LLM 只生成 Caption，歌词**逐字取自原文件**，不会再出现加词/改词；听到多余的词通常就是没开严格模式或没接 `参考歌词`。
 - **只有听歌软件下载的 LRC（只有时间轴，没有 `[Verse]` 标签）**：用新增节点 **ACE翻唱：LRC转结构歌词**（`AceCoverLrcToStructuredLyrics`）。它利用 ABC 转谱给出的段落/小节数和 BPM，按时间戳把每句歌词归到对应段落，自动补上 `[Verse]` / `[Chorus]` 等标签，输出可直接接到提示词合成器的 `参考歌词`。`读取歌词TXT` 节点同时支持 `.txt` 和 `.lrc`（含 GBK 编码），并会自动过滤 LRC 里的作词/作曲/发行/版权声明等占位行。
-  - 接法：`读取歌词TXT` 打开 `保留时间戳` → `LRC转结构歌词.lrc歌词`；`MP3转ABC与plan` 的 `caption` → `原曲结构`，`bpm` → `bpm`，`timesignature` → `拍号`，`duration` → `音频时长秒`；`结构歌词` → `ACE提示词合成器.参考歌词`。
+  - 接法：`读取歌词TXT` 打开 `保留时间戳` → `LRC转结构歌词.lrc歌词`；`MP3转ABC与plan` 的 `structure_hint` → `原曲结构`，`bpm` → `bpm`，`timesignature` → `拍号`，`duration` → `音频时长秒`；`结构歌词` → `ACE提示词合成器.参考歌词`。
   - 原理：`bpm=60`、4/4 时每小节 4 秒；若结构是 `intro 2小节 / verse 4小节 / chorus 4小节`，则 0–8s 为 Intro、8–24s 为 Verse、24–40s 为 Chorus，LRC 第 8 秒那句就落进 Verse。没有 ABC 结构时，节点会按 LRC 相邻行的时间间隔（长静音）粗分段并交替标 Verse/Chorus，效果弱一些但可用。
   - 注意：LRC 中的 `前奏/间奏/尾奏/纯音乐` 占位行会被自动忽略；若一首歌有多段同名 Verse，节点按 ABC 的段落顺序依次分配，不会合并。
 - **两者都不做、只靠模型自由写**：模型会自己编一整首，段落数和每句字数容易和原曲对不上，正是之前“唱不下/对不上”的原因；翻唱请务必接 `思路`（结构）和/或 `参考歌词`（字数断句）。

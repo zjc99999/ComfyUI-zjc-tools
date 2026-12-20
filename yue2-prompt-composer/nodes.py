@@ -19,7 +19,7 @@ from . import composer
 from . import ace_lrc
 from .ace_cover_audio import (
     build_plan,
-    default_caption,
+    compose_caption,
     parse_abc_header,
     structure_hint,
 )
@@ -288,7 +288,10 @@ class AceMusicPromptComposer:
             {
                 "multiline": True,
                 "default": "",
-                "tooltip": "用一两句话描述歌曲：主题、情绪、风格、场景、演唱语言等。",
+                "tooltip": (
+                    "描述歌曲的风格、情绪、场景、演唱语言等声音气质（决定 Caption）。"
+                    "具体要表达的内容/故事请写在下面独立的『主题思想』里。"
+                ),
             },
         )
         required["制作类型"] = (
@@ -314,14 +317,26 @@ class AceMusicPromptComposer:
             "LLAMA_PARAMS",
             {"tooltip": "可选。连『ACE LLAMA参数』或『YuE2 LLAMA参数』节点设置上下文/线程/显存；不接则用全部默认值。"},
         )
+        schema["optional"]["主题思想"] = (
+            "STRING",
+            {
+                "default": "",
+                "multiline": True,
+                "tooltip": (
+                    "【决定歌词写什么】用你自己的话写清楚这首歌要表达的主题思想、故事、情感与核心信息。"
+                    "大模型会紧扣它创作每一句唱词，而不是自由发挥。结构（段落/句数/字数）由『参考歌词』决定。"
+                    "留空则退回旧的自由创作行为。"
+                ),
+            },
+        )
         schema["optional"]["参考歌词"] = (
             "STRING",
             {
                 "default": "",
                 "multiline": True,
                 "tooltip": (
-                    "翻唱专用：粘贴原歌词 txt（或用『ACE 翻唱：读取歌词TXT』节点）。"
-                    "严格模式会逐字保留原歌词；宽松模式只把它当主题/情绪参考。"
+                    "翻唱专用：粘贴结构歌词（可接『ACE翻唱：LRC转结构歌词』的『结构歌词』输出）。"
+                    "严格模式会按它的段落/句数/每句字数填全新词（二创）；宽松模式只把它当主题/情绪参考。"
                 ),
             },
         )
@@ -330,8 +345,8 @@ class AceMusicPromptComposer:
             {
                 "default": True,
                 "tooltip": (
-                    "开启（默认）：必须逐字保留原歌词，段落/行数/每句字数完全一致，不允许加词改词；"
-                    "关闭：仅参考原歌词的主题与情绪，可自由改写。"
+                    "开启（默认）：按参考歌词的段落数/每段句数/每句字数填全新词（二创），"
+                    "格式严格对齐但不照抄原词；关闭：仅参考主题与情绪，段落与字数都可自由改写。"
                     "可接『ACE翻唱：LRC转结构歌词』的『严格约束』输出。"
                 ),
             },
@@ -343,8 +358,10 @@ class AceMusicPromptComposer:
     FUNCTION = "compose"
     CATEGORY = "ace tools"
     DESCRIPTION = (
-        "输入歌曲总体思路，用本地 GGUF 大模型按 ACE Music V1 Flash 的格式生成 "
-        "Caption（描述声音，非空）、Lyrics（结构标签独占行）与时长（秒, FLOAT）。"
+        "用本地 GGUF 大模型按 ACE Music V1 Flash 的格式生成 Caption（描述声音，非空）、"
+        "Lyrics（结构标签独占行）与时长（秒, FLOAT）。"
+        "『总体思路』决定声音气质与 Caption；独立的『主题思想』决定每一句唱词写什么内容，"
+        "大模型紧扣它创作、不再随机；『参考歌词』决定段落/句数/字数结构。"
         "前两路直接连 ACE 基础生成工作流的 Caption/Lyrics 输入，第三路连 Maximum duration。"
         "不输出 plan/abc：基础生成节点会自行生成曲谱；翻唱场景请用外部转谱节点。"
         "出完立刻卸载 LLM 释放显存。"
@@ -373,30 +390,43 @@ class AceMusicPromptComposer:
         自定义视觉模型路径="",
         参考歌词="",
         严格约束原歌词=True,
+        主题思想="",
     ):
         idea = str(总体思路 or "").strip()
         if not idea:
             raise ValueError("请先写总体思路")
         base_idea = idea  # original idea without the strict-lyrics appendix
+        theme = str(主题思想 or "").strip()
 
         strict = 严格约束原歌词 is not False
         reference_lyrics = str(参考歌词 or "").strip()
-        # In strict cover mode the LLM produces ONLY the Caption; the lyrics
-        # are used verbatim from the source file.  This makes it impossible
-        # for the model to add, drop or rewrite any word.
-        caption_only = 制作类型 == "翻唱" and bool(reference_lyrics) and strict
+        # Strict cover mode now writes BRAND-NEW lyrics that follow the
+        # reference song's section/line/syllable metrics (二创), instead of
+        # copying the original words verbatim.  The LLM therefore generates
+        # both Caption and Lyrics in all cases; caption_only is retired.
+        caption_only = False
         metric_hint = (
             composer.lyrics_metric_hint(reference_lyrics)
             if reference_lyrics and strict
             else ""
         )
+        # The independent 主题思想 is the CONTENT driver: every line must express
+        # it. 参考歌词 only supplies the STRUCTURE (sections/line counts/syllables).
+        if theme:
+            idea = (
+                f"{idea}\n\n【歌词主题思想（决定每一句写什么内容）】\n{theme}\n"
+                "【主题思想要求】Lyrics 的每一句唱词都必须紧扣上面的主题思想来写——"
+                "围绕它表达指定的情感、故事与核心信息，不得写与主题无关的内容。"
+                "主题思想决定『写什么』；下面的参考歌词（若有）只决定『段落数/句数/字数』的结构。"
+            )
         if reference_lyrics:
             if strict:
                 idea = (
-                    f"{idea}\n\n【参考原歌词（严格模式：必须逐字保留）】\n{reference_lyrics}\n"
-                    "【严格模式要求】输出 Lyrics 时逐字复制上面的原歌词，只保留/补全结构标签；"
-                    "不得增删改任何字、词、标点；段落数、每段行数、每句字数与断句必须与原文完全一致；"
-                    "不得自行加段、删段、加词、改词或翻译。原歌词里没有的词一个都不要写。"
+                    f"{idea}\n\n【参考歌词结构（严格模式：按格式填全新词，禁止照抄）】\n{reference_lyrics}\n"
+                    "【严格模式要求】输出 Lyrics 时，段落数、每段句数、每句字数与断句必须与上面参考歌词完全一致，"
+                    "只保留/补全结构标签；但每一句都要写全新的词（二创），不得照抄、改写或翻译原歌词的字面用词。"
+                    "参考歌词只是体裁与字数模板，不是要复制的文本；每句的具体内容以上面的『主题思想』为准，"
+                    "不得把原歌词的句子原样搬进 Lyrics。"
                 )
                 if metric_hint:
                     idea += f"\n{metric_hint}"
@@ -477,28 +507,27 @@ class AceMusicPromptComposer:
                         raise ValueError(
                             "翻唱模式不允许空歌词：必须按原曲结构输出带 [Verse]/[Chorus] 标签的实际唱词"
                         )
-                    if 制作类型 == "翻唱" and reference_lyrics and strict:
-                        # Strict mode must be deterministic: the LLM only supplies
-                        # the Caption.  Lyrics come straight from the original
-                        # file, so no model can add, drop or rewrite a word.
-                        lyrics = composer.ace_validate_lyrics(reference_lyrics, "翻唱")
-                        return (caption, lyrics, float(目标时长秒))
                     if 制作类型 == "翻唱" and reference_lyrics:
                         mismatch = composer.lyrics_metric_mismatch(reference_lyrics, lyrics)
                         if strict and mismatch:
                             if attempt < int(重试次数):
+                                theme_reminder = (
+                                    "每一句内容都必须紧扣『主题思想』，不得写与主题无关的内容。"
+                                    if theme else
+                                    "但每一句都要用全新的词，禁止照抄参考歌词的字面。"
+                                )
                                 messages.append(
                                     {
                                         "role": "user",
                                         "content": (
-                                            "上一次输出的歌词没有逐字对齐参考原歌词（加词、改词、"
-                                            "改字数或段落不一致）。请重新只输出一个 JSON 对象："
-                                            "Lyrics 必须逐字复制参考原歌词，只保留结构标签，"
-                                            "不得增删改任何字词，段落/行数/每句字数完全一致。"
+                                            "上一次输出的歌词在结构上没有对齐参考歌词（段落数、每段句数、"
+                                            "每句字数或段落标签不一致）。请重新只输出一个 JSON 对象："
+                                            "Lyrics 的段落数/每段句数/每句字数/断句必须与参考歌词完全一致，"
+                                            + theme_reminder
                                         ),
                                     }
                                 )
-                                last_error = ValueError("歌词未严格对齐原歌词")
+                                last_error = ValueError("歌词结构未严格对齐参考歌词")
                                 continue
                             ACE_LOGGER.warning(
                                 "[ACE提示词] 严格模式下字数/断句仍未完全对齐参考歌词：%s",
@@ -789,16 +818,24 @@ class AceCoverAudioToScorePlan:
                         "tooltip": "full=旋律+和弦（更贴近原曲）；melody=仅旋律（伴奏自由度更高）。",
                     },
                 ),
+                "language": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "tooltip": "原歌词语言代码（官方如 zh / yue / en / ja / ko），写入 plan 的 language 字段；非英文歌词建议填写并在 Caption 中写明语言。留空则 plan 不写 language（ACE 对有歌词时会默认 en）。",
+                    },
+                ),
             },
         }
 
-    RETURN_TYPES = ("STRING", "STRING", "FLOAT", "INT", "STRING", "INT", "STRING")
-    RETURN_NAMES = ("abc", "plan", "duration", "bpm", "keyscale", "timesignature", "caption")
+    RETURN_TYPES = ("STRING", "STRING", "FLOAT", "INT", "STRING", "INT", "STRING", "STRING")
+    RETURN_NAMES = ("abc", "plan", "duration", "bpm", "keyscale", "timesignature", "caption", "structure_hint")
     FUNCTION = "convert"
     CATEGORY = "audio/ace"
     DESCRIPTION = (
         "用 SheetSage2 把参考歌曲转成 ABC 乐谱，并从乐谱头生成 ACE Music Flash 需要的 YAML plan。"
         "abc 和 plan 可直接接到『ACE Music Flash Generate Music』的 abc / plan 输入。"
+        "caption 是可直接给 ACE 的纯风格描述；structure_hint 是给 LLM 提示词合成器的原曲结构提示。"
     )
 
     @staticmethod
@@ -825,7 +862,7 @@ class AceCoverAudioToScorePlan:
             )
         return encoder
 
-    def convert(self, audio, audio_encoder_name, caption="", mode="full"):
+    def convert(self, audio, audio_encoder_name, caption="", mode="full", language=""):
         if not isinstance(audio, dict) or "waveform" not in audio or "sample_rate" not in audio:
             raise RuntimeError("audio 输入无效：请从 LoadAudio 节点连接 AUDIO。")
         sample_rate = int(audio["sample_rate"])
@@ -857,10 +894,17 @@ class AceCoverAudioToScorePlan:
             raise RuntimeError("SheetSage2 没有从这段音频中读出乐谱，请试试更干净的音频或更短的片段。")
         abc = str(scores[0]).strip() + "\n"
         meta = parse_abc_header(abc)
-        base_caption = (caption or "").strip() or default_caption(meta, duration, mode)
+        # Always keep the SheetSage2 elements (key/BPM/meter/mode/language/
+        # duration) in the caption; a user-supplied style caption is prefixed,
+        # never replaced by the transcription-derived metadata.
+        base_caption = compose_caption(caption, meta, duration, mode, language)
         hint = structure_hint(abc)
-        caption = f"{base_caption}；{hint}" if hint else base_caption
-        plan = build_plan(caption, meta, duration)
+        # Keep ACE inputs clean: caption must be a pure style description (the
+        # official template asks for the sound, not LLM instructions); the Chinese
+        # structure hint is exposed separately for the LLM composer / LRC node.
+        # plan.caption is likewise kept free of hints, and language is written to
+        # the plan so non-English lyrics are not silently encoded as English.
+        plan = build_plan(base_caption, meta, duration, language)
         return (
             abc,
             plan,
@@ -868,7 +912,8 @@ class AceCoverAudioToScorePlan:
             int(meta["bpm"]),
             str(meta["keyscale"]),
             int(meta["timesignature"]),
-            caption,
+            base_caption,
+            hint,
         )
 
 

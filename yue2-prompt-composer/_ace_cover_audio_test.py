@@ -1,6 +1,7 @@
 from ace_cover_audio import (
     abc_structure_summary,
     build_plan,
+    compose_caption,
     default_caption,
     parse_abc_header,
     structure_hint,
@@ -52,8 +53,40 @@ assert plan == expected, (plan, expected)
 
 plan2 = build_plan('Cinematic: "rock", 72 BPM', meta, 61.0)
 assert plan2.startswith('caption: "Cinematic: \\"rock\\", 72 BPM"\n'), plan2
+plan3 = build_plan(caption, meta, 205.42, language="zh")
+assert plan3.endswith('duration: 205.42\nlanguage: "zh"\n'), plan3
 
 assert abc_structure_summary(ABC) == "intro 2小节 / verse 4小节 / chorus 4小节 / verse 4小节"
 assert "原曲结构（由ABC提取）：intro 2小节 / verse 4小节" in structure_hint(ABC)
+assert "Chinese-language vocals" in default_caption(meta, 205.42, "full", "zh")
+# A user caption is prefixed, never substituted: transcription elements stay.
+mixed = compose_caption("温柔女声，钢琴抒情，华语流行", meta, 205.42, "full", "zh")
+assert mixed == (
+    "温柔女声，钢琴抒情，华语流行, A♭ major song at 62 BPM in 4/4 time, "
+    "following the transcribed melody and chords, Chinese-language vocals, 205.4 seconds long"
+), mixed
+assert compose_caption("warm piano ballad,", meta, 61.0, "melody") == (
+    "warm piano ballad, A♭ major song at 62 BPM in 4/4 time, "
+    "following the transcribed melody only, 61.0 seconds long"
+)
+assert compose_caption("", meta, 61.0, "melody") == default_caption(meta, 61.0, "melody")
+# Multi-measure rests count as their full length, and field lines between
+# V: Vocal and its music line do not hide the following bars.
+ABC_Z = """X:1
+M:4/4
+L:1/16
+Q:1/4=68
+V: Vocal
+K:G
+% intro
+V: Vocal
+Z4|
+M:2/4
+"D"f2gee2e2-|
+% outro
+V: Vocal
+Z2|
+"""
+assert abc_structure_summary(ABC_Z) == "intro 5小节 / outro 2小节", abc_structure_summary(ABC_Z)
 
 print("ACE cover audio helper test: PASS")

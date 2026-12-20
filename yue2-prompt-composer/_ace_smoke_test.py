@@ -154,7 +154,7 @@ cover_schema = cover.INPUT_TYPES()
 assert cover_schema["required"]["audio"][0] == "AUDIO"
 assert cover_schema["optional"]["mode"][1]["default"] == "full"
 assert nodes.AceCoverAudioToScorePlan.RETURN_NAMES == (
-    "abc", "plan", "duration", "bpm", "keyscale", "timesignature", "caption",
+    "abc", "plan", "duration", "bpm", "keyscale", "timesignature", "caption", "structure_hint",
 )
 abc_meta = sys.modules["yue2_prompt_composer.ace_cover_audio"].parse_abc_header(
     "X:1\nM:4/4\nQ:1/4=62\nK:Ab\n"
@@ -170,7 +170,36 @@ assert out_cover[1].endswith("duration: 1.00\n"), repr(out_cover[1])
 assert out_cover[2] == 1.0 and out_cover[3] == 62
 assert out_cover[4] == "A♭ major" and out_cover[5] == 4
 assert "A♭ major" in out_cover[6]
-assert "原曲结构（由ABC提取）：intro 2小节 / verse 2小节" in out_cover[6]
+assert "原曲结构" not in out_cover[6], repr(out_cover[6])
+assert out_cover[6] == (
+    "cover of a A♭ major song at 62 BPM in 4/4 time, following the transcribed "
+    "melody and chords, 1.0 seconds long"
+)
+assert "原曲结构（由ABC提取）：intro 2小节 / verse 2小节" in out_cover[7]
+# The ACE conditioning plan must stay free of Chinese structure hints; the hint
+# has its own output for the LLM composer / LRC node.
+assert "原曲结构" not in out_cover[1], repr(out_cover[1])
+assert out_cover[1].startswith("caption: \"cover of a "), repr(out_cover[1])
+
+out_cover_zh = cover.convert(
+    fake_audio, "sheetsage2_bf16.safetensors", caption="", mode="full", language="zh"
+)
+assert "Chinese-language vocals" in out_cover_zh[6], repr(out_cover_zh[6])
+assert 'language: "zh"' in out_cover_zh[1], repr(out_cover_zh[1])
+assert "原曲结构" not in out_cover_zh[6] and "原曲结构" not in out_cover_zh[1]
+
+out_cover_custom = cover.convert(
+    fake_audio, "sheetsage2_bf16.safetensors",
+    caption="温柔女声，钢琴抒情，华语流行", mode="full", language="zh",
+)
+expected_custom = (
+    "温柔女声，钢琴抒情，华语流行, A♭ major song at 62 BPM in 4/4 time, "
+    "following the transcribed melody and chords, Chinese-language vocals, 1.0 seconds long"
+)
+assert out_cover_custom[6] == expected_custom, repr(out_cover_custom[6])
+assert f'caption: "{expected_custom}"' in out_cover_custom[1], repr(out_cover_custom[1])
+assert 'language: "zh"' in out_cover_custom[1], repr(out_cover_custom[1])
+assert "原曲结构" not in out_cover_custom[6] and "原曲结构" not in out_cover_custom[1]
 
 # 1d. Reference-lyrics txt loader node.
 loader = nodes.AceCoverLoadLyricsTxt()

@@ -23,6 +23,18 @@ _CREDIT_RE = re.compile(
     r"^(?:.{0,40}(?:" + "|".join(re.escape(k) for k in _CREDIT_KEYWORDS) + r"))",
     re.I,
 )
+# Credit/sign-off lines that start with a short label + colon, e.g. "词：陈大力",
+# "曲：陈大力/陈秀男", "演唱：...".  The colon requirement keeps real lyric lines
+# (which never start with a bare "词："/"曲：" label) safe from false positives.
+_CREDIT_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"词|詞|曲|作词|作詞|作曲|词曲|詞曲|编曲|編曲|混音|录音|錄音|"
+    r"演唱|原唱|主唱|说唱|制作|制作人|監製|监制|出品|发行|發行|"
+    r"Lyricist|Composer|Arranger|Mixing|Mastered?|Produced?|OP|SP|"
+    r"版权|版權|Copyright"
+    r")\s*[:：]",
+    re.I,
+)
 _SECTION_ITEM_RE = re.compile(r"^(.+?)\s*(\d+)\s*小节$")
 _STRUCTURE_FIELD_RE = re.compile(r"原曲结构(?:（由ABC提取）)?\s*[：:]\s*(.+?)(?:[；;]|$)")
 
@@ -77,7 +89,7 @@ def parse_lrc(text: str) -> list[tuple[float, str]]:
         # A line can carry several timestamps (repeated chorus); keep the first
         # occurrence and let the user decide whether to duplicate it.
         stamp = _to_seconds(times[0])
-        if _CREDIT_RE.match(content) or (stamp < 5.0 and " - " in content):
+        if _CREDIT_RE.match(content) or _CREDIT_LINE_RE.match(content) or (stamp < 5.0 and " - " in content):
             continue
         last_time = stamp
         entries.append((stamp, content))
