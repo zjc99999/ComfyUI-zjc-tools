@@ -25,7 +25,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 | `llama_runtime.py` | 新增 `JSON_GRAMMAR_ACE`、`JSON_GRAMMAR_ACE_CAPTION`、`ACE_MODEL_ALIAS`、`grammar_for_alias()`；`LlamaServer` 增加 `alias` 并据此选择 grammar；Manager key 纳入 alias；进程内 python shim 用 `LlamaGrammar.from_string()` 包装 GBNF，且 `chat()` 不再发送 `response_format`（会被 llama_cpp 用来覆盖 GBNF） |
 | `composer.py` | 新增 `ACE_*` 常量、语言表（ACE 官方 30 语种）、`ace_build_*_prompt()`、`ace_extract_json()`、`ace_validate_caption()`、`ace_validate_lyrics()`、`ace_parse_and_validate()`；校验器拒绝 `...` 占位符 |
 | `nodes.py` | 新增 `AceMusicPromptComposer` / `AceLlamaParams`；`_acquire()` 增加可选 alias 参数；翻唱严格模式按“已确认原结构则对齐，未确认则纯歌词无标签”生成二创新词 |
-| `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；`structure_hint` 输出 ABC 段落结构与时间轴（优先 `% @time:`，旧版核心缺失时按小节数+BPM/拍号估算）；LRC 时间轴解析、按 ABC 时间轴与结构补 `[Verse]`/`[Chorus]` 标签（两平台通用） |
+| `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；`structure_hint` 输出 ABC 段落结构与时间轴（优先 `@time`，核心未输出时按小节数+BPM/拍号估算）；LRC 时间轴解析、按 ABC 时间轴与结构补 `[Verse]`/`[Chorus]` 标签（两平台通用） |
 | `ace_ubuntu_nodes.py` | `AceMusicPromptComposerUbuntu`：复用 Windows 版提示词/校验/重试，引擎换成内嵌 llama-cpp-python / 外部 llama.cpp（LMR 启动）/ Qwen4 Strata（LMR 启动）三种本机后端；跨平台注册（Linux 原生适用，Windows 可用内嵌后端或配置 LMR 目录） |
 | `web/ace_cover_lyrics_upload.js` | 两个 ACE 文件读取节点的「上传」按钮，上传到 `input/ace_lyrics/` 与 `input/ace_caption_lyrics/` |
 | `templates_ace/` | `歌曲创作.md` / `翻唱.md` / `纯音乐.md` |

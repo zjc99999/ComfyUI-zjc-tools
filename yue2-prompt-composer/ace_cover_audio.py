@@ -233,11 +233,11 @@ def abc_structure_timeline(abc: str) -> list[tuple[str, float, float]]:
 def estimated_abc_structure_timeline(abc: str) -> list[tuple[str, float, float]]:
     """Estimate section times from ``% label`` bar counts, BPM and meter.
 
-    ComfyUI's SheetSage2 implementation on some platforms (including 0.49.x
-    on Windows) writes only ``% label`` comments and omits the ``% @time``
-    timestamps emitted by newer builds.  Without timestamps the composer hint
-    lost its time axis entirely.  Here each section is advanced by its bar
-    count using one bar of ``numerator/denominator`` as
+    Upstream ComfyUI's SheetSage2 ``score_to_abc`` writes only ``% label``
+    comments and does not emit the ``% @time`` timestamps that some locally
+    patched core builds add.  When timestamps are absent the composer hint
+    would otherwise lose its time axis entirely.  Here each section advances
+    by its bar count using one bar of ``numerator/denominator`` as
     ``numerator / denominator * 4 * 60 / bpm`` seconds.
     """
     meta = parse_abc_header(abc)

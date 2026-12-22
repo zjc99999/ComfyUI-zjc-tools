@@ -94,8 +94,9 @@ Z2|
 """
 assert abc_structure_summary(ABC_Z) == "intro 5小节 / outro 2小节", abc_structure_summary(ABC_Z)
 
-# SheetSage2 emits real section start/end timestamps as `% @time` comments; they
-# must not be mistaken for labels and must reach the composer hint verbatim.
+# Some locally patched SheetSage2 builds emit real section start/end timestamps
+# as `% @time` comments; they must not be mistaken for labels and must reach
+# the composer hint verbatim.
 TIMED_ABC = """X:1
 M:4/4
 L:1/16
@@ -128,8 +129,9 @@ assert abc_structure_timeline(TIMED_ABC) == [
 ], abc_structure_timeline(TIMED_ABC)
 assert "原曲时间轴：[intro 0.000-8.000s / verse 8.000-24.000s / chorus 24.000-32.000s / verse 32.000-40.000s]" in structure_hint(TIMED_ABC), structure_hint(TIMED_ABC)
 
-# Older SheetSage2 builds (e.g. ComfyUI 0.49.x on Windows) omit @time comments.
-# structure_hint must still provide a time axis estimated from bars/BPM/meter.
+# Upstream SheetSage2 ABC (e.g. ComfyUI 0.49.x) omits @time comments; some
+# locally patched builds emit them. structure_hint must provide a time axis
+# estimated from bars/BPM/meter when @time is absent.
 assert abc_structure_timeline(ABC) == []
 estimated = estimated_abc_structure_timeline(ABC)
 assert estimated == [
