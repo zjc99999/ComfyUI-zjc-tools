@@ -38,11 +38,11 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 
 画布上会同时出现 **ACE 提示词合成器（Windows）** 与 **ACE LLAMA参数**，与 YuE2 两个节点并存。ACE 节点输出 `Caption` / `Lyrics` / `时长`，连到 ACE 基础生成工作流即可；模板在 `templates_ace/`，不需要额外 Python 依赖。契约与边界见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
 
-> **平台说明**：Windows 下使用 **ACE 提示词合成器（Windows）**（内部类型 ID `AceMusicPromptComposer`），默认读取 Windows 路径的 `llama_server_config.json`、`model_paths.json` 与 `llama-server.exe`，Qwen4 Strata 便携后端还依赖 PowerShell。Ubuntu / Linux 下请改用 **ACE 提示词合成器（Ubuntu）**（内部类型 ID `AceMusicPromptComposerUbuntu`，见下一节），它仅在 Linux 注册，不依赖上述 Windows 路径与 PowerShell。旧工作流按内部类型 ID 引用，不受显示名影响。
+> **平台说明**：Windows 下可使用 **ACE 提示词合成器（Windows）**（内部类型 ID `AceMusicPromptComposer`），默认读取 Windows 路径的 `llama_server_config.json`、`model_paths.json` 与 `llama-server.exe`，Qwen4 Strata 便携后端还依赖 PowerShell。**ACE 提示词合成器（Ubuntu）**（内部类型 ID `AceMusicPromptComposerUbuntu`，见下一节）现在在 Windows 与 Linux 均注册；Linux 原生适用三种本机后端，Windows 下可直接使用内嵌 `llama-cpp-python` 后端（LMR 两个后端需把 `LMR项目目录` 指向本机 local-models-router 目录），不依赖上述 Windows 路径与 PowerShell。旧工作流按内部类型 ID 引用，不受显示名影响。
 
 ## 新增 ACE 提示词合成器（Ubuntu）
 
-Ubuntu / Linux 下会额外注册 **ACE 提示词合成器（Ubuntu）**（`ace_ubuntu_nodes.py`，类型 ID `AceMusicPromptComposerUbuntu`，分类 `ace tools`），输出 `Caption` / `Lyrics` / `时长`，与 Windows 版共用提示词/校验/重试逻辑，只换引擎连接层。Windows 节点集合与行为不变。
+**ACE 提示词合成器（Ubuntu）**（`ace_ubuntu_nodes.py`，类型 ID `AceMusicPromptComposerUbuntu`，分类 `ace tools`）现在在 Windows 与 Linux 均注册，输出 `Caption` / `Lyrics` / `时长`，与 Windows 版共用提示词/校验/重试逻辑，只换引擎连接层。原有 Windows 节点行为不变。
 
 `LLM后端` 三选一：
 

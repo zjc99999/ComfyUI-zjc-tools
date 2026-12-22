@@ -1,8 +1,8 @@
 # YuE2 提示词合成器（yue2-prompt-composer）
 
-一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器（Windows）** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；Linux（Ubuntu）上额外注册 **ACE 提示词合成器（Ubuntu）**（节点内部称 Ubuntu 本机版），复用同一套提示词/校验逻辑，但引擎改走本机可用的三种后端；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。四者复用同一套运行时、互不覆盖，可同时放在画布上。
+一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器（Windows）** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；同时注册 **ACE 提示词合成器（Ubuntu）**（Ubuntu 本机版，所有平台均注册；Linux 原生适用，Windows 下可使用内嵌后端或配置 LMR 目录后使用 LMR 后端），复用同一套提示词/校验逻辑，但引擎改走本机可用的三种后端；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。四者复用同一套运行时、互不覆盖，可同时放在画布上。
 
-> **平台标识**：**ACE 提示词合成器（Windows）**（节点显示名原样）依赖 Windows 下的 `llama-server.exe`、`llama_server_config.json` 中的 Windows 路径、`model_paths.json` 中的 Windows 模型目录，以及 Qwen4 Strata 便携版的 PowerShell 启动器；**Ubuntu / Linux 下请使用 `ACE 提示词合成器（Ubuntu）`**（内部节点类型 ID `AceMusicPromptComposerUbuntu`），它不会注册 Windows 节点所依赖的 PowerShell/Portable 路径。该 Ubuntu 节点**仅在 Linux 上注册**（`sys.platform.startswith("linux")`），Windows 下的节点集合与行为完全不变。`llama_server_config.json` 与 `model_paths.json` 是**按机器/平台各自维护的本地配置**：Windows 保留 `D:\Ai\llamacpp\llama-server.exe` 等路径，Ubuntu 把 `llama_server_path` 留空（走内嵌或本机 LMR 后端）。已保存工作流不受节点显示名影响。
+> **平台标识**：**ACE 提示词合成器（Windows）**（节点显示名原样）依赖 Windows 下的 `llama-server.exe`、`llama_server_config.json` 中的 Windows 路径、`model_paths.json` 中的 Windows 模型目录，以及 Qwen4 Strata 便携版的 PowerShell 启动器；**Ubuntu / Linux 下请使用 `ACE 提示词合成器（Ubuntu）`**（内部节点类型 ID `AceMusicPromptComposerUbuntu`），它不会注册 Windows 节点所依赖的 PowerShell/Portable 路径。该 Ubuntu 节点现在会在 **Windows 与 Linux 上均注册**；Linux 原生使用三种本机后端，Windows 下可直接使用 `ComfyUI 内嵌（llama-cpp-python）` 后端（LMR 两个后端需把 `LMR项目目录` 指向本机 local-models-router 目录）。原有 Windows 节点行为不变。`llama_server_config.json` 与 `model_paths.json` 是**按机器/平台各自维护的本地配置**：Windows 保留 `D:\Ai\llamacpp\llama-server.exe` 等路径，Ubuntu 把 `llama_server_path` 留空（走内嵌或本机 LMR 后端）。已保存工作流不受节点显示名影响。
 
 本项目是 [ComfyUI-zjc-tools](https://github.com/zjc99999/ComfyUI-zjc-tools) 自研工具集的一部分，作为**顶层文件夹** `yue2-prompt-composer/` 存放。
 
@@ -324,7 +324,7 @@ python _ace_smoke_test.py
 yue2-prompt-composer/
 ├── __init__.py               ComfyUI 节点注册入口
 ├── nodes.py                  节点定义（YuE2 两个 + ACE 两个 + 文本拼接 + ACE翻唱转谱 + 两个文件读取 + LRC转结构歌词）
-├── ace_ubuntu_nodes.py       Ubuntu/Linux 专用 ACE 节点（三种本机后端，仅 Linux 注册）
+├── ace_ubuntu_nodes.py       Ubuntu/Linux 本机版 ACE 节点（跨平台注册，三种本机后端）
 ├── web/text_join.js          前端扩展：按拼接数量隐藏多余文本框
 ├── web/ace_cover_lyrics_upload.js  前端扩展：两个读取节点的「上传」按钮
 ├── llama_runtime.py          llama.cpp / llama_cpp 运行时、双 grammar、模型注册表扫描、进程管理
@@ -393,7 +393,7 @@ yue2-prompt-composer/
 
 ## 十二、ACE 提示词合成器（Ubuntu）
 
-Linux/Ubuntu 下由 `ace_ubuntu_nodes.py` 注册 **ACE 提示词合成器（Ubuntu）**（节点类型 ID `AceMusicPromptComposerUbuntu`，分类 `ace tools`），输出仍是 `Caption` / `Lyrics` / `时长`。它复用 Windows 版 `AceMusicPromptComposer` 的提示词构造、JSON 校验、原歌词约束与重试逻辑，**只替换引擎连接层**；不修改 `nodes.py` / `strata_runtime.py`，Windows 节点集合与行为不变。
+由 `ace_ubuntu_nodes.py` 注册 **ACE 提示词合成器（Ubuntu）**（节点类型 ID `AceMusicPromptComposerUbuntu`，分类 `ace tools`，Windows/Linux 均注册），输出仍是 `Caption` / `Lyrics` / `时长`。它复用 Windows 版 `AceMusicPromptComposer` 的提示词构造、JSON 校验、原歌词约束与重试逻辑，**只替换引擎连接层**；不修改 `nodes.py` / `strata_runtime.py`，原有 Windows 节点行为不变。
 
 ### 1. 三种本机后端（`LLM后端`）
 
@@ -425,8 +425,12 @@ python3 _ace_lrc_test.py
 
 ## 十三、更新说明
 
+### 2026-12-22（Ubuntu 节点跨平台注册）
+- `__init__.py` 取消 Linux 平台限制：**ACE 提示词合成器（Ubuntu）**（`AceMusicPromptComposerUbuntu`）现在在 Windows 与 Linux 均注册。Linux 原生沿用三种后端；Windows 下可直接使用 `ComfyUI 内嵌（llama-cpp-python）` 后端，LMR 外部 llama / Strata 后端需将 `LMR项目目录` 指向本机 local-models-router 目录。
+- 现有 Windows ACE 节点与 YuE2 / Qwen4 节点保持不变。
+
 ### 2026-12-22（跨平台同步）
-- 合并 Ubuntu 本机版到主线：新增 `ace_ubuntu_nodes.py`（`AceMusicPromptComposerUbuntu`），`__init__.py` 仅在 Linux 注册；Windows 节点集合与行为不变。
+- 合并 Ubuntu 本机版到主线：新增 `ace_ubuntu_nodes.py`（`AceMusicPromptComposerUbuntu`），`__init__.py` 曾仅在 Linux 注册；Windows 节点集合与行为不变。
 - `llama_server_config.json` / `model_paths.json` 明确为**按机器各自维护的本地配置**：Windows 保留 `D:\Ai\llamacpp\llama-server.exe`，Ubuntu 留空走内嵌/LMR。同步代码时不要跨机覆盖。
 - `ace_cover_audio.py` / `ace_lrc.py` 新增 ABC `% @time:` 真实时间轴解析与 LRC 结构对齐改进；扩充段标签映射；更新对应离线测试。
 - 文档补齐 Ubuntu 安装、三种后端、LMR 目录/环境变量与两平台配置差异说明。
