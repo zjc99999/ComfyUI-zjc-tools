@@ -25,7 +25,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 | `llama_runtime.py` | 新增 `JSON_GRAMMAR_ACE`、`JSON_GRAMMAR_ACE_CAPTION`、`ACE_MODEL_ALIAS`、`grammar_for_alias()`；`LlamaServer` 增加 `alias` 并据此选择 grammar；Manager key 纳入 alias；进程内 python shim 用 `LlamaGrammar.from_string()` 包装 GBNF，且 `chat()` 不再发送 `response_format`（会被 llama_cpp 用来覆盖 GBNF） |
 | `composer.py` | 新增 `ACE_*` 常量、语言表（ACE 官方 30 语种）、`ace_build_*_prompt()`、`ace_extract_json()`、`ace_validate_caption()`、`ace_validate_lyrics()`、`ace_parse_and_validate()`；校验器拒绝 `...` 占位符 |
 | `nodes.py` | 新增 `AceMusicPromptComposer` / `AceLlamaParams`；`_acquire()` 增加可选 alias 参数；翻唱严格模式按“已确认原结构则对齐，未确认则纯歌词无标签”生成二创新词 |
-| `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；`structure_hint` 输出 ABC 段落结构与时间轴（优先 `@time`，核心未输出时按小节数+BPM/拍号估算）；LRC 时间轴解析、按 ABC 时间轴与结构补 `[Verse]`/`[Chorus]` 标签（两平台通用） |
+| `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；`structure_hint` 输出 ABC 段落结构与时间轴（优先 `@time`，官方核心默认不输出 `@time` 时按小节数+BPM/拍号估算；精确时间来自本地核心补丁，见 README 第九节）；LRC 时间轴解析、按 ABC 时间轴与结构补 `[Verse]`/`[Chorus]` 标签（两平台通用） |
 | `ace_ubuntu_nodes.py` | `AceMusicPromptComposerUbuntu`：复用 Windows 版提示词/校验/重试，引擎换成内嵌 llama-cpp-python / 外部 llama.cpp（LMR 启动）/ Qwen4 Strata（LMR 启动）三种本机后端；跨平台注册（Linux 原生适用，Windows 可用内嵌后端或配置 LMR 目录） |
 | `web/ace_cover_lyrics_upload.js` | 两个 ACE 文件读取节点的「上传」按钮，上传到 `input/ace_lyrics/` 与 `input/ace_caption_lyrics/` |
 | `templates_ace/` | `歌曲创作.md` / `翻唱.md` / `纯音乐.md` |
@@ -74,3 +74,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 - 直接调用 `composer.ace_parse_and_validate()` 校验样例 JSON 的 Caption/Lyrics/4096 字符上限/纯音乐标签行为，以及 `...` 占位符被拒绝。
 - 离线测试：`python _ace_smoke_test.py`、`python _ace_cover_audio_test.py`、`python _ace_lrc_test.py`。
 - 端到端验证：用 `AceMusicPromptComposer`（制作类型=翻唱、严格模式、接 `参考歌词`）跑一次，确认：已确认结构时输出段落标签/顺序/每段句数与参考一致、每句字数落在允许范围；未确认结构时输出不含任何 `[...]` 结构标签的纯歌词，且句数与每句字数落在参考允许范围（重试次数用尽仍未对齐时保留当前无结构结果并记录警告）。
+
+## 6. SheetSage2 `% @time:` 来源说明
+
+官方 ComfyUI 0.49.x 的 `comfy/audio_encoders/sheetsage2_abc.py`（`score_to_abc`）只输出 `% label`，不输出 `% @time:`；Ubuntu 上 ABC 的精确时间轴来自该核心的本地补丁，不是官方更新。节点会解析 `@time` 计算真实时间轴，缺失时按小节数+BPM/拍号估算。给目标 ComfyUI 核心应用同一补丁并重启即可获得精确时间；当前 Windows 实例已应用并备份为 `sheetsage2_abc.py.bak-20261222`。补丁细节、验证与升级恢复方法见 README 第九节与 INSTALL。

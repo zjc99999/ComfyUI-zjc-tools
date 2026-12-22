@@ -274,10 +274,19 @@ language: "zh"
 | `keyscale` | 从 `K:Ab` 解析出的调性，如 `A♭ major` | 已写进 `plan`，同上仅用于核对/保存 |
 | `timesignature` | 从 `M:4/4` 解析出的分子，如 `4` | 已写进 `plan`，同上仅用于核对/保存 |
 | `caption` | 符合官方模板的纯风格/声音描述；用户输入会与转谱要素（调性/BPM/拍号/转谱方式/语言/时长）拼接 | → `TextEncodeAceMusicFlash.caption`，或 → `ACE 提示词合成器.思路` |
-| `structure_hint` | 从 ABC 提取的中文结构提示 `原曲结构（由ABC提取）：…小节`；有 `% @time:` 时附真实时间轴，无 `@time`（官方 ComfyUI 核心当前不输出）时按小节数+BPM/拍号估算时间轴 | → `AceCoverLrcToStructuredLyrics.原曲结构`；不接 ACE 的 caption/plan |
+| `structure_hint` | 从 ABC 提取的中文结构提示 `原曲结构（由ABC提取）：…小节`；有 `% @time:` 时附真实时间轴；无 `@time`（官方 ComfyUI 0.49.x 核心默认不输出）时按小节数+BPM/拍号估算，想要精确时间见下文「ABC 时间轴 @time 说明」 | → `AceCoverLrcToStructuredLyrics.原曲结构`；不接 ACE 的 caption/plan |
 
 > `plan_mode=generate` 时 ACE 会自己生成 plan，此时你接进去的 `plan` 会被忽略；翻唱务必选 `use supplied plan`。
 > `bpm/keyscale/timesignature` 输出的是**解析结果**，方便核对转谱是否正确，并不是必须连的线。
+
+### ABC 时间轴 `% @time:` 说明（官方核心 vs 本地补丁）
+
+- **官方 ComfyUI 默认不输出 `% @time:`**：0.49.x / 上游 master（提交 `dd235f0`，2026-12-22）的 `comfy/audio_encoders/sheetsage2_abc.py` 中，`score_to_abc()` 只写 `% label` 段落注释，不写时间。
+- **Ubuntu 上 ABC 带 `% @time: 开始-结束` 是本地核心补丁**：Ubuntu 的 `sheetsage2_abc.py` 在官方版基础上额外做了：`MeasureGroup.structure_event_indices` 记录结构事件下标；`_measure_groups()` 排序并记录事件；`_structure_sections()` 计算每个段落的 subbeat 时间范围；`score_to_abc()` 在每行 `% label` 后输出 `% @time: {start:.3f}-{end:.3f}`。这不是官方版本更新。
+- **没有补丁时的行为**：本节点照常输出 `structure_hint`，会按 ABC 的段落小节数、BPM、拍号估算时间轴（结果可能有几秒偏差；例如同一首测试曲，估算 intro 为 `0.000-20.241s`，打补丁后的精确值是 `0.010-20.800s`）。
+- **要把 Windows 也变成精确时间**：备份目标 ComfyUI 的 `comfy/audio_encoders/sheetsage2_abc.py`（例如另存为 `sheetsage2_abc.py.bak-20261222`），用 Ubuntu 版/已打补丁的同名文件覆盖，重启 ComfyUI。当前 Windows 实例（`D:\Ai\00-ComfyUI-Instance\ComfyUI-video\ComfyUI`）已按此处理并验证：ABC 输出 `% @time: 0.010-20.800` 等，`structure_hint` 使用精确时间轴；备份位于 `comfy/audio_encoders/sheetsage2_abc.py.bak-20261222`。其它 ComfyUI 实例各自打同样的补丁。
+- **验证**：跑一次 **ACE翻唱：MP3转ABC与plan**，查看 `abc` 输出是否含 `% @time:`，或确认 `structure_hint` 是否出现了真实时间轴；也可在核心目录执行 `grep -n "@time" comfy/audio_encoders/sheetsage2_abc.py`。
+- **升级/恢复**：升级 ComfyUI 通常会用官方文件覆盖该核心补丁，升级后需要重新应用；若想恢复官方默认行为，把备份文件覆盖回 `comfy/audio_encoders/sheetsage2_abc.py` 并重启 ComfyUI（节点会退回估算时间轴）。
 
 ### 歌词要不要和原曲一致？能不能让大模型生成？
 
@@ -424,6 +433,10 @@ python3 _ace_lrc_test.py
 ---
 
 ## 十三、更新说明
+
+### 2026-12-22（ACE ABC `@time` 核心补丁说明）
+- 文档补充 SheetSage2 `% @time:` 时间轴差异：官方 0.49.x 默认只输出 `% label`，Ubuntu 的精确时间是本地核心补丁（不是官方更新）；Windows 实例已应用同补丁并备份为 `sheetsage2_abc.py.bak-20261222`，其它实例需各自应用；节点保留无补丁时的估算回退。详见 README 第九节与 INSTALL。
+- 已记录验证结果：打补丁后 ABC 输出 `% @time: 0.010-20.800` 等精确段落区间，`structure_hint` 使用精确时间轴；未打补丁时估算 intro 为 `0.000-20.241s`。
 
 ### 2026-12-22（structure_hint 无 `@time` 时的时间轴回退）
 - `ace_cover_audio.py`：新增 `abc_structure_sections()` 与 `estimated_abc_structure_timeline()`；当 SheetSage2 ABC 没有 `% @time:` 注释时，`structure_hint` 按段落小节数、BPM 与拍号（`numerator/denominator`）估算每段起止时间，输出 `原曲时间轴：[label start-end s / ...]`，不再丢失时间信息。

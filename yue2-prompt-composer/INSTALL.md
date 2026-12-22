@@ -75,6 +75,12 @@ https://huggingface.co/Comfy-Org/YuE2/resolve/main/audio_encoders/sheetsage2_bf1
 
 放到目标 ComfyUI 的 `models/audio_encoders/` 后重启 ComfyUI；节点下拉会自动列出该目录。原版内置 `SheetSage2AudioToABC` 只输出 ABC，不会生成 plan，也没有自动释放显存；本节点补上 plan 并在转录后清空显存。用法见 README 第九节。
 
+### ABC 时间轴 `% @time:` 与核心补丁
+
+官方 ComfyUI 0.49.x 的 `comfy/audio_encoders/sheetsage2_abc.py` 默认只输出 `% label`，不输出 `% @time:`；Ubuntu 上带精确时间轴的 ABC 来自该核心的本地补丁。节点自带的 `structure_hint` 在没有 `@time` 时按小节数+BPM/拍号估算，有 `@time` 时使用精确时间。
+
+如需在 Windows 或其它实例获得精确时间轴：备份目标核心的 `comfy/audio_encoders/sheetsage2_abc.py`，用已打补丁的同一文件覆盖（当前 Windows 实例已应用，备份为 `sheetsage2_abc.py.bak-20261222`），重启 ComfyUI。升级 ComfyUI 后补丁可能被官方文件覆盖，需要重新应用；恢复时用备份覆盖回去并重启。详细差异与验证见 README 第九节。
+
 ## 新增 ACE 翻唱文件读取与路由节点
 
 - **ACE翻唱：读取歌词TXT**（`AceCoverLoadLyricsTxt`）：从 `ComfyUI/input` 列 `.txt`/`.lrc`，节点上有 **「上传」按钮**可直接上传到 `input/ace_lyrics/` 并自动选中；输出 `参考歌词` 给提示词合成器的同名输入。
