@@ -7,16 +7,22 @@
 把整个目录复制（或软链接）到目标 ComfyUI 实例的 `custom_nodes/yue2-prompt-composer/`，重启 ComfyUI 即可。例如：
 
 ```
+# Windows
 D:\Ai\00-ComfyUI-Instance\ComfyUI-video\ComfyUI\custom_nodes\yue2-prompt-composer\
 D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
+
+# Ubuntu / Linux
+/home/zhan/ComfyUI-Scenes/via/custom_nodes/yue2-prompt-composer/
 ```
 
-本仓库已经同步到以上两个现有实例。更新时把仓库里改过的文件复制过去，重启 ComfyUI。
+本仓库的代码已同步到以上三个现有实例。更新时把仓库里改过的**代码/文档**复制过去，重启 ComfyUI。
+
+> **同步时跳过本机配置**：`llama_server_config.json` 与 `model_paths.json` 是每台机器各自维护的本地配置，**不要跨机覆盖**。Windows 用 `D:\Ai\llamacpp\llama-server.exe` / `D:\Ai\llamacpp`；Ubuntu 下把 `llama_server_path` 留空、`library_dirs` 置 `[]`（Ubuntu 节点走内嵌或本机 LMR 后端，不读这些路径）。
 
 ## 配置
 
-- `model_paths.json`：登记额外的 GGUF 模型目录 / 绝对路径（可选）。
-- `llama_server_config.json`：自定义 `llama-server.exe` 路径（启动参数已移到画布上的「YuE2 LLAMA参数」节点，见 README「启动参数」）。
+- `model_paths.json`：登记额外的 GGUF 模型目录 / 绝对路径（可选，**按机器各自维护**）。
+- `llama_server_config.json`：自定义 `llama-server.exe` 路径（启动参数已移到画布上的「YuE2 LLAMA参数」节点，见 README「启动参数」）。Windows 填 `D:\Ai\llamacpp\llama-server.exe`；Ubuntu 留空（**按机器各自维护**）。
 - `templates/*.md`：YuE2 每种制作类型的 system prompt，改风格写法无需动代码。
 - `templates_ace/*.md`：ACE Music V1 Flash 的 `歌曲创作` / `翻唱` / `纯音乐` 模板。改 ACE 的 Caption/Lyrics 写法改这里。
 
@@ -32,7 +38,26 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 
 画布上会同时出现 **ACE 提示词合成器（Windows）** 与 **ACE LLAMA参数**，与 YuE2 两个节点并存。ACE 节点输出 `Caption` / `Lyrics` / `时长`，连到 ACE 基础生成工作流即可；模板在 `templates_ace/`，不需要额外 Python 依赖。契约与边界见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
 
-> **平台说明**：当前 ACE 提示词合成器在节点名与描述中标记为 **Windows 专用**。它默认读取 Windows 路径的 `llama_server_config.json`、`model_paths.json` 与 `llama-server.exe`，Qwen4 Strata 后端还依赖 PowerShell；如果把节点目录直接同步到 Ubuntu 而不修改这些路径/运行时配置，会报找不到 llama-server 或模型。内部类型 ID 仍为 `AceMusicPromptComposer`，旧工作流可继续加载。
+> **平台说明**：Windows 下使用 **ACE 提示词合成器（Windows）**（内部类型 ID `AceMusicPromptComposer`），默认读取 Windows 路径的 `llama_server_config.json`、`model_paths.json` 与 `llama-server.exe`，Qwen4 Strata 便携后端还依赖 PowerShell。Ubuntu / Linux 下请改用 **ACE 提示词合成器（Ubuntu）**（内部类型 ID `AceMusicPromptComposerUbuntu`，见下一节），它仅在 Linux 注册，不依赖上述 Windows 路径与 PowerShell。旧工作流按内部类型 ID 引用，不受显示名影响。
+
+## 新增 ACE 提示词合成器（Ubuntu）
+
+Ubuntu / Linux 下会额外注册 **ACE 提示词合成器（Ubuntu）**（`ace_ubuntu_nodes.py`，类型 ID `AceMusicPromptComposerUbuntu`，分类 `ace tools`），输出 `Caption` / `Lyrics` / `时长`，与 Windows 版共用提示词/校验/重试逻辑，只换引擎连接层。Windows 节点集合与行为不变。
+
+`LLM后端` 三选一：
+
+1. `ComfyUI 内嵌（llama-cpp-python）`（默认）：用当前 Python 环境的 `llama-cpp-python`，走 `llm_model` / `自定义LLM路径`。
+2. `外部 llama.cpp（LMR 启动）`：由本机 local-models-router 的 `LlamaRouterManager` 启动/加载 llama 路由，用 `LMR外部模型` 或 `自定义LMR外部模型ID`。
+3. `Qwen4 Strata（LMR 启动）`：由 LMR 的 `Gateway.ensure_route` 启动所选 Strata 路由，用 `LMR_Strata路由` 或 `自定义LMR_Strata路由ID`。
+
+新增节点输入：
+
+- `LMR项目目录`：默认 `/home/zhan/projects/dsh/ubuntuSet/local-models-router`，可用环境变量 `LMR_PROJECT_DIR` 覆盖，或在节点上改（需含 `lmr` 包与 `data/config.json`）。
+- `LMR自动启动`（默认 True）：外部引擎未运行时自动启动；关闭则先手动启动。
+- `LMR用后释放`（默认 True）：用后卸载本次模型/引擎，释放显存。
+- 节点不读 `Strata工具包目录` / `Strata启动档位`，也不需要 Windows PowerShell 便携版启动器。
+
+该节点不读取 `llama_server_config.json` 的 `llama_server_path`（Ubuntu 留空即可）；Windows 版 `Qwen4 Strata（本机便携版）` 后端在 Linux 下不使用。
 
 ## 新增通用文本拼接节点
 
@@ -63,13 +88,13 @@ https://huggingface.co/Comfy-Org/YuE2/resolve/main/audio_encoders/sheetsage2_bf1
 改完代码或模板后，可在仓库根目录离线跑冒烟测试（无需 ComfyUI 启动）：
 
 ```powershell
-python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_cover_audio.py ace_lrc.py
+python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_ubuntu_nodes.py ace_cover_audio.py ace_lrc.py
 python _ace_smoke_test.py
 python _ace_cover_audio_test.py
 python _ace_lrc_test.py
 ```
 
-输出 `ACE adapter smoke test: PASS`、`ACE cover audio helper test: PASS`、`LRC structure test: PASS` 表示 ACE 节点注册、grammar、Caption/Lyrics 校验、YuE2 回归、带来源文本拼接、MP3→ABC/plan 头部解析，以及 LRC 时间轴解析/结构切分均通过。若系统 `python` 没有 numpy/Pillow，请用 ComfyUI 自带的 Python 环境跑 `_ace_smoke_test.py`。
+输出 `ACE adapter smoke test: PASS`、`ACE cover audio helper test: PASS`、`LRC structure test: PASS` 表示 ACE 节点注册、grammar、Caption/Lyrics 校验、YuE2 回归、带来源文本拼接、MP3→ABC/plan 头部解析（含 `% @time:` 真实时间轴），以及 LRC 时间轴解析/按时间轴结构切分均通过。Ubuntu 下把 `python` 换成 ComfyUI 自带的 `python3` 即可。若系统 `python` 没有 numpy/Pillow，请用 ComfyUI 自带的 Python 环境跑 `_ace_smoke_test.py`。
 
 调试日志 `ace_prompt_debug.log`、`llama_server.log` 已在 `.gitignore` 中忽略，不会提交到仓库。
 
@@ -77,6 +102,6 @@ python _ace_lrc_test.py
 
 - 新增文件：`strata_runtime.py`（Strata 服务管理）、`qwen4_nodes.py`（`Qwen4StrataPromptOptimizer`）。
 - YuE2 / ACE 提示词合成器新增可选输入：`LLM后端`（三选一：`ComfyUI 内嵌（llama-cpp-python）` / `外部 llama.cpp（llama-server.exe）` / `Qwen4 Strata（本机便携版）`；默认按本机环境选择——有外部 llama-server 用外部，否则有 llama-cpp-python 用内嵌）、`Strata工具包目录`（默认 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`）、`Strata启动档位`（默认 `64k-df2`）、`Strata自动启动`、`Strata用后卸载`。
-- 使用 Strata 前会清空 ComfyUI 已加载模型/显存，并通过便携版 `core\Launcher.ps1` 启动/加载服务（`http://127.0.0.1:8095`），用后按需 `/unload`。
+- 使用 Strata 前会清空 ComfyUI 已加载模型/显存，并通过便携版 `core\Launcher.ps1` 启动/加载服务（`http://127.0.0.1:8095`），用后按需 `/unload`。**该便携后端为 Windows 专用**；Ubuntu/Linux 用上面的 `ACE 提示词合成器（Ubuntu）` 的 `Qwen4 Strata（LMR 启动）` 后端，无需 PowerShell。
 - 更新时把 `strata_runtime.py`、`qwen4_nodes.py`、`nodes.py`、`__init__.py` 复制到 ComfyUI 实例并重启；`__init__.py` 已合并本扩展原有节点与 Qwen4 节点。
 - 验证：离线 `python -m py_compile strata_runtime.py qwen4_nodes.py nodes.py __init__.py`；在线可在画布中试跑节点（输出接 PreviewAny / SaveText）。

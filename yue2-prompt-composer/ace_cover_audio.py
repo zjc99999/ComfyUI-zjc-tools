@@ -44,6 +44,9 @@ _KEY_NAMES = {
 _METER_RE = re.compile(r"(?m)^M:\s*(\d+)\s*/\s*(\d+)\s*$")
 _TEMPO_RE = re.compile(r"(?m)^Q:\s*\d+/\d+\s*=\s*(\d+(?:\.\d+)?)\s*$")
 _KEY_RE = re.compile(r"(?m)^K:\s*([^\s%]+)")
+_ABC_TIME_COMMENT_RE = re.compile(
+    r"^@time\s*:\s*(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)$"
+)
 
 
 def normalize_keyscale(abc_key: str) -> str:
@@ -166,6 +169,8 @@ def abc_structure_summary(abc: str) -> str:
             continue
         if line.startswith("%"):
             label = line[1:].strip()
+            if _ABC_TIME_COMMENT_RE.match(label):
+                continue
             if label and (not sections or sections[-1][0] != label):
                 sections.append([label, 0])
             continue
@@ -190,15 +195,49 @@ def abc_structure_summary(abc: str) -> str:
     return " / ".join(f"{label} {bars}小节" for label, bars in sections)
 
 
+def abc_structure_timeline(abc: str) -> list[tuple[str, float, float]]:
+    """Read ``% label`` + ``% @time: start-end`` comments emitted by score_to_abc.
+
+    Returns coalesced ``(label, start_sec, end_sec)`` entries.  Older ABC files
+    without ``@time`` comments yield an empty list, so callers keep the legacy
+    bar-count based fallback.
+    """
+    timeline: list[tuple[str, float, float]] = []
+    last_label = ""
+    for raw in (abc or "").splitlines():
+        line = raw.strip()
+        if not line.startswith("%"):
+            continue
+        comment = line[1:].strip()
+        match = _ABC_TIME_COMMENT_RE.match(comment)
+        if match:
+            if last_label:
+                start = float(match.group(1))
+                end = float(match.group(2))
+                if 0.0 <= start < end:
+                    timeline.append((last_label, start, end))
+            continue
+        if comment:
+            last_label = comment
+    return timeline
+
+
 def structure_hint(abc: str) -> str:
     """Chinese instruction appended to the caption/思路 for the cover template."""
     summary = abc_structure_summary(abc)
     if not summary:
         return ""
-    return (
-        f"原曲结构（由ABC提取）：{summary}；"
+    timeline = abc_structure_timeline(abc)
+    parts = [f"原曲结构（由ABC提取）：{summary}"]
+    if timeline:
+        entries = " / ".join(
+            f"{label} {start:.3f}-{end:.3f}s" for label, start, end in timeline
+        )
+        parts.append(f"原曲时间轴：[{entries}]")
+    parts.append(
         "歌词必须严格按此结构，段落数、每段句数与小节数对齐，不要自由加段或改长度。"
     )
+    return "；".join(parts)
 
 
 def _yaml_string(value: str) -> str:

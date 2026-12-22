@@ -1,8 +1,8 @@
 # YuE2 提示词合成器（yue2-prompt-composer）
 
-一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器（Windows）** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。三者复用同一套运行时、互不覆盖，可同时放在画布上。
+一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器（Windows）** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；Linux（Ubuntu）上额外注册 **ACE 提示词合成器（Ubuntu）**（节点内部称 Ubuntu 本机版），复用同一套提示词/校验逻辑，但引擎改走本机可用的三种后端；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。四者复用同一套运行时、互不覆盖，可同时放在画布上。
 
-> **平台标识**：**ACE 提示词合成器** 在当前发布版中标记为 **Windows 专用**（节点显示名：`ACE 提示词合成器（Windows）`）。它依赖 Windows 下的 `llama-server.exe`、`llama_server_config.json` 中的 Windows 路径、`model_paths.json` 中的 Windows 模型目录，以及 Qwen4 Strata 便携版的 PowerShell 启动器；直接把整个节点目录同步到 Ubuntu 会在查找引擎/模型时失败。内部节点类型 ID 仍是 `AceMusicPromptComposer`，已保存工作流不受改名影响。
+> **平台标识**：**ACE 提示词合成器（Windows）**（节点显示名原样）依赖 Windows 下的 `llama-server.exe`、`llama_server_config.json` 中的 Windows 路径、`model_paths.json` 中的 Windows 模型目录，以及 Qwen4 Strata 便携版的 PowerShell 启动器；**Ubuntu / Linux 下请使用 `ACE 提示词合成器（Ubuntu）`**（内部节点类型 ID `AceMusicPromptComposerUbuntu`），它不会注册 Windows 节点所依赖的 PowerShell/Portable 路径。该 Ubuntu 节点**仅在 Linux 上注册**（`sys.platform.startswith("linux")`），Windows 下的节点集合与行为完全不变。`llama_server_config.json` 与 `model_paths.json` 是**按机器/平台各自维护的本地配置**：Windows 保留 `D:\Ai\llamacpp\llama-server.exe` 等路径，Ubuntu 把 `llama_server_path` 留空（走内嵌或本机 LMR 后端）。已保存工作流不受节点显示名影响。
 
 本项目是 [ComfyUI-zjc-tools](https://github.com/zjc99999/ComfyUI-zjc-tools) 自研工具集的一部分，作为**顶层文件夹** `yue2-prompt-composer/` 存放。
 
@@ -28,11 +28,17 @@ YuE2 音乐生成要求 `style` 严格按「语言 → 体裁 → 编制乐器 �
 把本文件夹整体复制到目标 ComfyUI 实例的 `custom_nodes/yue2-prompt-composer/`，重启 ComfyUI 即可：
 
 ```
+# Windows
 D:\Ai\00-ComfyUI-Instance\ComfyUI-video\ComfyUI\custom_nodes\yue2-prompt-composer\
 D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
+
+# Ubuntu / Linux
+/home/zhan/ComfyUI-Scenes/via/custom_nodes/yue2-prompt-composer/
 ```
 
-也可 `git clone` 工具集仓库后把该子目录复制/软链接过去。无额外 Python 依赖：llama.cpp 运行时三选一（见第四节）。
+也可 `git clone` 工具集仓库后把该子目录复制/软链接过去。无额外 Python 依赖：llama.cpp 运行时三选一（见第四节）；Ubuntu 下还有本机 LMR 后端可选（见第十二节）。
+
+> **本机配置不要跨机覆盖**：`llama_server_config.json` / `model_paths.json` 是每台机器各自的配置。Windows 用 `D:\Ai\llamacpp\llama-server.exe` 等路径；Ubuntu 下把 `llama_server_path` 留空、`library_dirs` 置空数组（Ubuntu 版节点走内嵌或 LMR，不读这些路径）。同步代码时**不要**把 Windows 配置覆盖到 Ubuntu 实例，反之亦然。
 
 ---
 
@@ -318,6 +324,7 @@ python _ace_smoke_test.py
 yue2-prompt-composer/
 ├── __init__.py               ComfyUI 节点注册入口
 ├── nodes.py                  节点定义（YuE2 两个 + ACE 两个 + 文本拼接 + ACE翻唱转谱 + 两个文件读取 + LRC转结构歌词）
+├── ace_ubuntu_nodes.py       Ubuntu/Linux 专用 ACE 节点（三种本机后端，仅 Linux 注册）
 ├── web/text_join.js          前端扩展：按拼接数量隐藏多余文本框
 ├── web/ace_cover_lyrics_upload.js  前端扩展：两个读取节点的「上传」按钮
 ├── llama_runtime.py          llama.cpp / llama_cpp 运行时、双 grammar、模型注册表扫描、进程管理
@@ -374,7 +381,7 @@ yue2-prompt-composer/
 - 默认档位 `64k-df2`，model alias 为 `qwen4-prompt-optimizer`。
 
 ### 3. 依赖与排查
-- 需要 Windows PowerShell 与便携版 `core\Launcher.ps1`（`-Action start -ModelId <model> -ProfileId <tier> -NoBrowser -Json` / `-Action stop -Force`）；健康检查 `GET http://127.0.0.1:8095/health`。旧版单模型便携包（无 `config\models.json`）仍按 `config\model.json`/`config\profiles.json` 单模型方式兼容。
+- 需要 Windows PowerShell 与便携版 `core\Launcher.ps1`（`-Action start -ModelId <model> -ProfileId <tier> -NoBrowser -Json` / `-Action stop -Force`）；健康检查 `GET http://127.0.0.1:8095/health`。旧版单模型便携包（无 `config\models.json`）仍按 `config\model.json`/`config\profiles.json` 单模型方式兼容。**该 Strata 便携后端为 Windows 专用**；Ubuntu/Linux 下用第十二节的 `ACE 提示词合成器（Ubuntu）` 及其 `Qwen4 Strata（LMR 启动）` 后端，无需 PowerShell。
 - 首次会加载 Qwen4 35B 模型，是必然的几十秒级等待；任务结束后默认卸载显存、保留服务进程。
 - 离线自测：`python -m py_compile strata_runtime.py qwen4_nodes.py nodes.py __init__.py`；在线验证可直接在画布中运行节点（输出接 PreviewAny / SaveText 查看）。
 
@@ -384,7 +391,45 @@ yue2-prompt-composer/
 
 ---
 
-## 十二、更新说明
+## 十二、ACE 提示词合成器（Ubuntu）
+
+Linux/Ubuntu 下由 `ace_ubuntu_nodes.py` 注册 **ACE 提示词合成器（Ubuntu）**（节点类型 ID `AceMusicPromptComposerUbuntu`，分类 `ace tools`），输出仍是 `Caption` / `Lyrics` / `时长`。它复用 Windows 版 `AceMusicPromptComposer` 的提示词构造、JSON 校验、原歌词约束与重试逻辑，**只替换引擎连接层**；不修改 `nodes.py` / `strata_runtime.py`，Windows 节点集合与行为不变。
+
+### 1. 三种本机后端（`LLM后端`）
+
+| 后端 | 说明 | 需要的配置 |
+| --- | --- | --- |
+| `ComfyUI 内嵌（llama-cpp-python）`（默认） | 沿用 `YuE2PromptComposer._acquire` 的进程内 llama-cpp-python | 当前 Python 环境装 `llama-cpp-python`；用 `llm_model` / `自定义LLM路径` |
+| `外部 llama.cpp（LMR 启动）` | 由本机 [local-models-router](https://github.com/) 的 `LlamaRouterManager` 启动/加载 llama-server 路由 | `LMR外部模型` 下拉或 `自定义LMR外部模型ID` |
+| `Qwen4 Strata（LMR 启动）` | 由 LMR 的 `Gateway.ensure_route` 启动所选 strata 路由，走其 OpenAI 兼容端点 | `LMR_Strata路由` 下拉或 `自定义LMR_Strata路由ID` |
+
+- `LMR项目目录`：默认 `/home/zhan/projects/dsh/ubuntuSet/local-models-router`，可用环境变量 `LMR_PROJECT_DIR` 覆盖，也可在节点上改（目录需含 `lmr` 包与 `data/config.json`）。
+- `LMR自动启动`（默认 True）：外部引擎未运行时由节点自动启动；关闭则要先手动起服务。
+- `LMR用后释放`（默认 True）：外部 llama 用后卸载本次模型（路由进程保留）；Strata 用后 `/unload` 释放显存。
+- 两个外部后端按 LMR 单引擎策略，在加载新引擎前释放其它 LMR 引擎占用的显存。
+- 该节点**不读** `Strata工具包目录` / `Strata启动档位` / PowerShell 便携版启动器；Windows 版 `Qwen4 Strata（本机便携版）` 后端在 Linux 上不用。
+
+### 2. 翻唱结构对齐改进（两平台通用）
+
+`ace_cover_audio.py` / `ace_lrc.py` 现在会解析 SheetSage2 ABC 头里的 `% @time: start-end` 注释，把**真实时间轴**写入 `structure_hint`（`原曲时间轴：[label start-end s / ...]`）；LRC 转结构歌词时按该时间轴切段，边界前 2 秒内的首句归入新段，并扩充了段标签映射（`preshot`→`Intro`、`post-chorus`→`Post-Chorus`、`interlude`/间奏→`Interlude`、`rap`、`instrumental` 统一等）。这两项改进对 Windows / Ubuntu 两套 ACE 节点同样生效。
+
+### 3. 验证
+
+```bash
+python3 -m py_compile __init__.py ace_ubuntu_nodes.py ace_cover_audio.py ace_lrc.py
+python3 _ace_cover_audio_test.py
+python3 _ace_lrc_test.py
+```
+
+---
+
+## 十三、更新说明
+
+### 2026-12-22（跨平台同步）
+- 合并 Ubuntu 本机版到主线：新增 `ace_ubuntu_nodes.py`（`AceMusicPromptComposerUbuntu`），`__init__.py` 仅在 Linux 注册；Windows 节点集合与行为不变。
+- `llama_server_config.json` / `model_paths.json` 明确为**按机器各自维护的本地配置**：Windows 保留 `D:\Ai\llamacpp\llama-server.exe`，Ubuntu 留空走内嵌/LMR。同步代码时不要跨机覆盖。
+- `ace_cover_audio.py` / `ace_lrc.py` 新增 ABC `% @time:` 真实时间轴解析与 LRC 结构对齐改进；扩充段标签映射；更新对应离线测试。
+- 文档补齐 Ubuntu 安装、三种后端、LMR 目录/环境变量与两平台配置差异说明。
 
 ### 2026-12-22
 - 适配新版 `Qwen4-Universal-Portable`（V2.0）多模型便携包：新增 `Strata模型` 选择；档位按选中模型从 `config\models.json` 的 tiers 读取；模型/档位与当前实例不同时会先 `-Action stop -Force` 再按 `-ModelId <model> -ProfileId <tier>` 启动；旧版单模型便携包（无 `config\models.json`）仍按 `config\model.json`/`config\profiles.json` 兼容。

@@ -3,6 +3,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ace_cover_audio import (
     abc_structure_summary,
+    abc_structure_timeline,
     build_plan,
     compose_caption,
     default_caption,
@@ -91,5 +92,39 @@ V: Vocal
 Z2|
 """
 assert abc_structure_summary(ABC_Z) == "intro 5小节 / outro 2小节", abc_structure_summary(ABC_Z)
+
+# SheetSage2 emits real section start/end timestamps as `% @time` comments; they
+# must not be mistaken for labels and must reach the composer hint verbatim.
+TIMED_ABC = """X:1
+M:4/4
+L:1/16
+Q:1/4=60
+V: Vocal
+K:C
+% intro
+% @time: 0.000-8.000
+V: Vocal
+Z2|
+% verse
+% @time: 8.000-24.000
+V: Vocal
+Z4|
+% chorus
+% @time: 24.000-32.000
+V: Vocal
+Z2|
+% verse
+% @time: 32.000-40.000
+V: Vocal
+Z2|
+"""
+assert abc_structure_summary(TIMED_ABC) == "intro 2小节 / verse 4小节 / chorus 2小节 / verse 2小节", abc_structure_summary(TIMED_ABC)
+assert abc_structure_timeline(TIMED_ABC) == [
+    ("intro", 0.0, 8.0),
+    ("verse", 8.0, 24.0),
+    ("chorus", 24.0, 32.0),
+    ("verse", 32.0, 40.0),
+], abc_structure_timeline(TIMED_ABC)
+assert "原曲时间轴：[intro 0.000-8.000s / verse 8.000-24.000s / chorus 24.000-32.000s / verse 32.000-40.000s]" in structure_hint(TIMED_ABC), structure_hint(TIMED_ABC)
 
 print("ACE cover audio helper test: PASS")

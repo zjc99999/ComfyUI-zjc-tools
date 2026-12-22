@@ -1,6 +1,6 @@
 # ACE Music V1 Flash 适配说明
 
-本文件记录 `yue2-prompt-composer` 中 ACE 适配层的设计与边界。YuE2 节点保持原样，ACE 作为并行节点新增。
+本文件记录 `yue2-prompt-composer` 中 ACE 适配层的设计与边界。YuE2 节点保持原样，ACE 作为并行节点新增。Windows 使用 `AceMusicPromptComposer`；Ubuntu / Linux 额外注册 `AceMusicPromptComposerUbuntu`（仅 Linux 注册），二者共用同一套提示词构造、JSON 校验与重试逻辑，仅引擎连接层不同。
 
 ## 1. 为什么需要适配层
 
@@ -25,7 +25,8 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 | `llama_runtime.py` | 新增 `JSON_GRAMMAR_ACE`、`JSON_GRAMMAR_ACE_CAPTION`、`ACE_MODEL_ALIAS`、`grammar_for_alias()`；`LlamaServer` 增加 `alias` 并据此选择 grammar；Manager key 纳入 alias；进程内 python shim 用 `LlamaGrammar.from_string()` 包装 GBNF，且 `chat()` 不再发送 `response_format`（会被 llama_cpp 用来覆盖 GBNF） |
 | `composer.py` | 新增 `ACE_*` 常量、语言表（ACE 官方 30 语种）、`ace_build_*_prompt()`、`ace_extract_json()`、`ace_validate_caption()`、`ace_validate_lyrics()`、`ace_parse_and_validate()`；校验器拒绝 `...` 占位符 |
 | `nodes.py` | 新增 `AceMusicPromptComposer` / `AceLlamaParams`；`_acquire()` 增加可选 alias 参数；翻唱严格模式按“已确认原结构则对齐，未确认则纯歌词无标签”生成二创新词 |
-| `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；LRC 时间轴解析与按 ABC 结构补结构标签 |
+| `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；LRC 时间轴解析、按 ABC `% @time:` 真实时间轴与结构补 `[Verse]`/`[Chorus]` 标签（两平台通用） |
+| `ace_ubuntu_nodes.py` | Ubuntu/Linux 专用 `AceMusicPromptComposerUbuntu`：复用 Windows 版提示词/校验/重试，引擎换成内嵌 llama-cpp-python / 外部 llama.cpp（LMR 启动）/ Qwen4 Strata（LMR 启动）三种本机后端；仅 Linux 注册 |
 | `web/ace_cover_lyrics_upload.js` | 两个 ACE 文件读取节点的「上传」按钮，上传到 `input/ace_lyrics/` 与 `input/ace_caption_lyrics/` |
 | `templates_ace/` | `歌曲创作.md` / `翻唱.md` / `纯音乐.md` |
 | `__init__.py` / `README.md` / `INSTALL.md` | 注册与文档 |
@@ -53,7 +54,9 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
   - `True`：LLM 同时生成 Caption 与 Lyrics。若 `参考歌词` 含完整明确的 `[Verse]` 等段落标签（原曲结构已确认），只把段落/句数/每句字数范围统计成结构模板+ `主题思想` 交给模型，要求段落标签、顺序、每段句数对齐并原创新词，每句字数落在允许范围（约 ±20%，至少 ±1 字）；无法确认结构（纯歌词/无段落标签/无参考歌词）时，要求模型不输出任何结构标签，只输出纯歌词，校验时也会剥离标签，若有参考歌词还必须保持相同句数且每句字数落在同一允许范围。生成结果会被查重，三字片段重合≥35% 或最长相同片段≥16 字时判为照抄并重试；已确认结构重试后仍未对齐时，最终去掉结构标签只返回歌词正文，不输出错误结构；未确认结构的纯歌词重试后仍未对齐时保留无结构纯歌词并记录警告。
   - `False`：LLM 同时生成 Caption 与 Lyrics，`参考歌词` 正文作为参考交给模型，字数、断句、段落不强制对齐。
 
-节点菜单分类：YuE2 两个节点为 `yue2 tools`，ACE 两个节点为 `ace tools`。`CATEGORY` 只影响 ComfyUI 菜单/搜索分组，工作流按类名引用节点，改分类不需要迁移旧工作流。
+**Ubuntu 节点**：`AceMusicPromptComposerUbuntu` 的 `Caption` / `Lyrics` / `时长` 契约与上面完全相同（同一套 grammar、模板、校验器）；差异只在 `LLM后端` 的可选项与本机 LMR 相关输入，见 README 第十二节。它不读 Windows 路径的 `llama_server_config.json` / `model_paths.json` / PowerShell 便携启动器。
+
+节点菜单分类：YuE2 两个节点为 `yue2 tools`，ACE 两个节点（含 Ubuntu 版）为 `ace tools`。`CATEGORY` 只影响 ComfyUI 菜单/搜索分组，工作流按类名引用节点，改分类不需要迁移旧工作流。
 
 ## 4. 明确不做的事
 
@@ -66,7 +69,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 
 ## 5. 验证方式
 
-- `python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_cover_audio.py ace_lrc.py`
+- `python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_ubuntu_nodes.py ace_cover_audio.py ace_lrc.py`
 - 用桩模块注入 `comfy.model_management` / `folder_paths` 后导入包，检查 `NODE_CLASS_MAPPINGS` 及 `AceMusicPromptComposer.INPUT_TYPES()` 可构造。
 - 直接调用 `composer.ace_parse_and_validate()` 校验样例 JSON 的 Caption/Lyrics/4096 字符上限/纯音乐标签行为，以及 `...` 占位符被拒绝。
 - 离线测试：`python _ace_smoke_test.py`、`python _ace_cover_audio_test.py`、`python _ace_lrc_test.py`。
