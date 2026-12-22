@@ -365,7 +365,7 @@ yue2-prompt-composer/
   - `Qwen4 Strata（本机便携版）`：改用本机 Qwen4 便携版服务（按需自动启动、用后卸载）；此时忽略 llm_model/vision_model/llama参数。
   - 兼容旧工作流：旧值 `llama.cpp（原）` 按“自动”处理（优先外部 llama-server，缺运行时回退内嵌）。
 - 选择 Strata 时额外使用：
-  - `Strata工具包目录`：便携版根目录（含 `core\Launcher.ps1`、`config\models.json`），留空用默认目录。
+  - `Strata工具包目录`：便携版根目录（含 `core\Launcher.ps1`、`config\models.json`），留空用默认目录。旧工作流保存的旧目录（如 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`）不存在且名称含 `Qwen4`/`Portable` 时，会自动回退到同级的 `Qwen4-Universal-Portable` 或默认目录并记录 warning。
   - `Strata模型`：来自便携版 `config\models.json`（如 `uncensored-q4` / `uncensored-iq2xs` / `gsq-rco-q2` / `gsq-rco-q4`）；`跟随便携版默认` 表示按 `launcher.settings.json` 的 `last_model`/`default_model` 解析。
   - `Strata启动档位`：默认 `64k-df2`；档位来自便携版 `config\models.json` 各模型 tiers（`128k`/`128k-df2`/`64k`/`64k-df2`/`256k`/`256k-df2`，其中 `64k-df2`/`256k-df2` 在便携包中标记为实验/未实测）；`跟随便携版默认` 按 `launcher.settings.json` 的 `last_profile_by_model`/`last_profile`/`default_profile`/`recommended_profile` 解析。
   - 切换模型或档位时，节点检测到 state 的 `model_id`/`profile` 不同会先 `-Action stop -Force` 再以 `-ModelId <model> -ProfileId <tier>` 启动新服务（不会在旧服务上强行重启）。
@@ -424,6 +424,10 @@ python3 _ace_lrc_test.py
 ---
 
 ## 十三、更新说明
+
+### 2026-12-22（旧 Strata 目录自动回退）
+- `strata_runtime.toolkit_dir` 增加旧工作流目录回退：当保存的旧版便携包目录（如 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`）不存在时，自动尝试同级 `Qwen4-Universal-Portable` 及默认目录（需含有效 `config\models.json` 或 `config\model.json`），并记录 warning。
+- 修复 `ace-cover-lyrics` 工作流因旧目录 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable` 报 `Qwen4 Strata 便携包目录不存在` 的问题；同步更新工作流目录为 `D:\Ai\Qwen4-Universal-Portable`。
 
 ### 2026-12-22（Ubuntu 节点跨平台注册）
 - `__init__.py` 取消 Linux 平台限制：**ACE 提示词合成器（Ubuntu）**（`AceMusicPromptComposerUbuntu`）现在在 Windows 与 Linux 均注册。Linux 原生沿用三种后端；Windows 下可直接使用 `ComfyUI 内嵌（llama-cpp-python）` 后端，LMR 外部 llama / Strata 后端需将 `LMR项目目录` 指向本机 local-models-router 目录。

@@ -101,7 +101,7 @@ python _ace_lrc_test.py
 ## 新增 Strata 后端与 Qwen4 通用提示词优化器
 
 - 新增文件：`strata_runtime.py`（Strata 服务管理）、`qwen4_nodes.py`（`Qwen4StrataPromptOptimizer`）。
-- YuE2 / ACE 提示词合成器新增可选输入：`LLM后端`（三选一：`ComfyUI 内嵌（llama-cpp-python）` / `外部 llama.cpp（llama-server.exe）` / `Qwen4 Strata（本机便携版）`；默认按本机环境选择——有外部 llama-server 用外部，否则有 llama-cpp-python 用内嵌）、`Strata工具包目录`（默认 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`）、`Strata启动档位`（默认 `64k-df2`）、`Strata自动启动`、`Strata用后卸载`。
+- YuE2 / ACE 提示词合成器新增可选输入：`LLM后端`（三选一：`ComfyUI 内嵌（llama-cpp-python）` / `外部 llama.cpp（llama-server.exe）` / `Qwen4 Strata（本机便携版）`；默认按本机环境选择——有外部 llama-server 用外部，否则有 llama-cpp-python 用内嵌）、`Strata工具包目录`（默认 `D:\Ai\Qwen4-Universal-Portable`；旧工作流中的旧目录如 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable` 不存在时会自动回退到同级或默认的 `Qwen4-Universal-Portable`）、`Strata启动档位`（默认 `64k-df2`）、`Strata自动启动`、`Strata用后卸载`。
 - 使用 Strata 前会清空 ComfyUI 已加载模型/显存，并通过便携版 `core\Launcher.ps1` 启动/加载服务（`http://127.0.0.1:8095`），用后按需 `/unload`。**该便携后端为 Windows 专用**；Ubuntu/Linux 用上面的 `ACE 提示词合成器（Ubuntu）` 的 `Qwen4 Strata（LMR 启动）` 后端，无需 PowerShell。
 - 更新时把 `strata_runtime.py`、`qwen4_nodes.py`、`nodes.py`、`__init__.py` 复制到 ComfyUI 实例并重启；`__init__.py` 已合并本扩展原有节点与 Qwen4 节点。
 - 验证：离线 `python -m py_compile strata_runtime.py qwen4_nodes.py nodes.py __init__.py`；在线可在画布中试跑节点（输出接 PreviewAny / SaveText）。

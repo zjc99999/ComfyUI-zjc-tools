@@ -97,11 +97,37 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
+def _legacy_toolkit_fallback(path: Path) -> Path | None:
+    """旧工作流保存的旧便携包目录（如 Qwen4-35B-GSQ-RCO-Portable）不存在时，
+    自动查找同级的 Qwen4-Universal-Portable 或默认便携包。"""
+    name = path.name.lower()
+    if "qwen4" not in name or "portable" not in name:
+        return None
+    candidates = [path.parent / "Qwen4-Universal-Portable", Path(DEFAULT_TOOLKIT)]
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.is_dir() and (
+            _catalog(candidate) or _read_json(candidate / "config" / "model.json")
+        ):
+            return candidate.resolve()
+    return None
+
+
 def toolkit_dir(value=None) -> Path:
     """返回规范化后的便携包目录；空白时使用默认路径。"""
     raw = str(value or "").strip() or DEFAULT_TOOLKIT
     path = Path(raw).expanduser()
     if not path.is_dir():
+        fallback = _legacy_toolkit_fallback(path)
+        if fallback is not None:
+            LOGGER.warning(
+                "旧版 Qwen4 Strata 便携包目录不存在：%s，自动改用 %s", path, fallback
+            )
+            return fallback
         raise RuntimeError(
             f"Qwen4 Strata 便携包目录不存在：{path}。"
             f"请检查节点上的『工具包目录』/『Strata工具包目录』设置。"
