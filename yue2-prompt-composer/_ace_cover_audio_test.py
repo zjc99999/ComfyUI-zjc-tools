@@ -7,6 +7,7 @@ from ace_cover_audio import (
     build_plan,
     compose_caption,
     default_caption,
+    estimated_abc_structure_timeline,
     parse_abc_header,
     structure_hint,
 )
@@ -126,5 +127,28 @@ assert abc_structure_timeline(TIMED_ABC) == [
     ("verse", 32.0, 40.0),
 ], abc_structure_timeline(TIMED_ABC)
 assert "原曲时间轴：[intro 0.000-8.000s / verse 8.000-24.000s / chorus 24.000-32.000s / verse 32.000-40.000s]" in structure_hint(TIMED_ABC), structure_hint(TIMED_ABC)
+
+# Older SheetSage2 builds (e.g. ComfyUI 0.49.x on Windows) omit @time comments.
+# structure_hint must still provide a time axis estimated from bars/BPM/meter.
+assert abc_structure_timeline(ABC) == []
+estimated = estimated_abc_structure_timeline(ABC)
+assert estimated == [
+    ("intro", 0.0, 2 * 4 * 60 / 62),
+    ("verse", 2 * 4 * 60 / 62, 6 * 4 * 60 / 62),
+    ("chorus", 6 * 4 * 60 / 62, 10 * 4 * 60 / 62),
+    ("verse", 10 * 4 * 60 / 62, 14 * 4 * 60 / 62),
+], estimated
+assert "原曲时间轴：[intro 0.000-7.742s / verse 7.742-23.226s / chorus 23.226-38.710s / verse 38.710-54.194s]" in structure_hint(ABC), structure_hint(ABC)
+ABC_68 = """X:1
+M:6/8
+L:1/16
+Q:1/4=120
+V: Vocal
+K:C
+% intro
+V: Vocal
+Z2|
+"""
+assert estimated_abc_structure_timeline(ABC_68) == [("intro", 0.0, 3.0)], estimated_abc_structure_timeline(ABC_68)
 
 print("ACE cover audio helper test: PASS")

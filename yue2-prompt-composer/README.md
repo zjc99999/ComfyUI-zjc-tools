@@ -274,7 +274,7 @@ language: "zh"
 | `keyscale` | 从 `K:Ab` 解析出的调性，如 `A♭ major` | 已写进 `plan`，同上仅用于核对/保存 |
 | `timesignature` | 从 `M:4/4` 解析出的分子，如 `4` | 已写进 `plan`，同上仅用于核对/保存 |
 | `caption` | 符合官方模板的纯风格/声音描述；用户输入会与转谱要素（调性/BPM/拍号/转谱方式/语言/时长）拼接 | → `TextEncodeAceMusicFlash.caption`，或 → `ACE 提示词合成器.思路` |
-| `structure_hint` | 从 ABC 提取的中文结构提示 `原曲结构（由ABC提取）：…小节` | → `AceCoverLrcToStructuredLyrics.原曲结构`；不接 ACE 的 caption/plan |
+| `structure_hint` | 从 ABC 提取的中文结构提示 `原曲结构（由ABC提取）：…小节`；有 `% @time:` 时附真实时间轴，旧版核心缺 `@time` 时按小节数+BPM/拍号估算时间轴 | → `AceCoverLrcToStructuredLyrics.原曲结构`；不接 ACE 的 caption/plan |
 
 > `plan_mode=generate` 时 ACE 会自己生成 plan，此时你接进去的 `plan` 会被忽略；翻唱务必选 `use supplied plan`。
 > `bpm/keyscale/timesignature` 输出的是**解析结果**，方便核对转谱是否正确，并不是必须连的线。
@@ -411,7 +411,7 @@ yue2-prompt-composer/
 
 ### 2. 翻唱结构对齐改进（两平台通用）
 
-`ace_cover_audio.py` / `ace_lrc.py` 现在会解析 SheetSage2 ABC 头里的 `% @time: start-end` 注释，把**真实时间轴**写入 `structure_hint`（`原曲时间轴：[label start-end s / ...]`）；LRC 转结构歌词时按该时间轴切段，边界前 2 秒内的首句归入新段，并扩充了段标签映射（`preshot`→`Intro`、`post-chorus`→`Post-Chorus`、`interlude`/间奏→`Interlude`、`rap`、`instrumental` 统一等）。这两项改进对 Windows / Ubuntu 两套 ACE 节点同样生效。
+`ace_cover_audio.py` / `ace_lrc.py` 现在会解析 SheetSage2 ABC 头里的 `% @time: start-end` 注释，把**真实时间轴**写入 `structure_hint`（`原曲时间轴：[label start-end s / ...]`）；若 ComfyUI 核心版本较旧、SheetSage2 只写 `% label` 而不写 `% @time:`（如 Windows ComfyUI 0.49.x），则用段落小节数 × BPM/拍号换算估算每段起止时间并同样写入 `structure_hint`。LRC 转结构歌词时按该时间轴切段，边界前 2 秒内的首句归入新段，并扩充了段标签映射（`preshot`→`Intro`、`post-chorus`→`Post-Chorus`、`interlude`/间奏→`Interlude`、`rap`、`instrumental` 统一等）。这两项改进对 Windows / Ubuntu 两套 ACE 节点同样生效。
 
 ### 3. 验证
 
@@ -424,6 +424,11 @@ python3 _ace_lrc_test.py
 ---
 
 ## 十三、更新说明
+
+### 2026-12-22（structure_hint 无 `@time` 时的时间轴回退）
+- `ace_cover_audio.py`：新增 `abc_structure_sections()` 与 `estimated_abc_structure_timeline()`；当 SheetSage2 ABC 没有 `% @time:` 注释时，`structure_hint` 按段落小节数、BPM 与拍号（`numerator/denominator`）估算每段起止时间，输出 `原曲时间轴：[label start-end s / ...]`，不再丢失时间信息。
+- 根因：Windows ComfyUI 0.49.3 的 `comfy/audio_encoders/sheetsage2_abc.py` 只输出 `% label` 注释，不输出 `% @time:`；Ubuntu 较新核心会输出时间注释，因此同一节点包在 Ubuntu 的 `structure_hint` 带时间轴而 Windows 不带。
+- 更新 `_ace_cover_audio_test.py`，覆盖无 `@time` 的 4/4 与 6/8 估算时间轴。
 
 ### 2026-12-22（旧 Strata 目录自动回退）
 - `strata_runtime.toolkit_dir` 增加旧工作流目录回退：当保存的旧版便携包目录（如 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`）不存在时，自动尝试同级 `Qwen4-Universal-Portable` 及默认目录（需含有效 `config\models.json` 或 `config\model.json`），并记录 warning。

@@ -94,7 +94,7 @@ python _ace_cover_audio_test.py
 python _ace_lrc_test.py
 ```
 
-输出 `ACE adapter smoke test: PASS`、`ACE cover audio helper test: PASS`、`LRC structure test: PASS` 表示 ACE 节点注册、grammar、Caption/Lyrics 校验、YuE2 回归、带来源文本拼接、MP3→ABC/plan 头部解析（含 `% @time:` 真实时间轴），以及 LRC 时间轴解析/按时间轴结构切分均通过。Ubuntu 下把 `python` 换成 ComfyUI 自带的 `python3` 即可。若系统 `python` 没有 numpy/Pillow，请用 ComfyUI 自带的 Python 环境跑 `_ace_smoke_test.py`。
+输出 `ACE adapter smoke test: PASS`、`ACE cover audio helper test: PASS`、`LRC structure test: PASS` 表示 ACE 节点注册、grammar、Caption/Lyrics 校验、YuE2 回归、带来源文本拼接、MP3→ABC/plan 头部解析（含 `% @time:` 真实时间轴及旧版核心无 `@time` 时按 BPM/拍号估算的回退时间轴），以及 LRC 时间轴解析/按时间轴结构切分均通过。Ubuntu 下把 `python` 换成 ComfyUI 自带的 `python3` 即可。若系统 `python` 没有 numpy/Pillow，请用 ComfyUI 自带的 Python 环境跑 `_ace_smoke_test.py`。
 
 调试日志 `ace_prompt_debug.log`、`llama_server.log` 已在 `.gitignore` 中忽略，不会提交到仓库。
 

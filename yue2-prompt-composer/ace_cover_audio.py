@@ -147,15 +147,8 @@ def compose_caption(caption: str, meta: dict, duration: float, mode: str, langua
     return f"{user}, {clause}"
 
 
-def abc_structure_summary(abc: str) -> str:
-    """Summarise the section tags and bar counts emitted by SheetSage2.
-
-    The ABC is written by ``sheetsage2_abc.score_to_abc``: every measure group
-    starts with a ``% <structure label>`` comment, followed by a ``V: Vocal``
-    line with that group's music and a ``V: Ins`` line.  Counting the complete
-    measures on the Vocal lines gives a compact "section -> bars" map that the
-    LLM can use to keep the generated lyrics structurally identical to the
-    reference song (same number of sections and lines per section).
+def abc_structure_sections(abc: str) -> list[tuple[str, int]]:
+    """Return coalesced ``(label, bars)`` sections emitted by SheetSage2.
 
     Multi-measure rests (``Z`` / ``Z4``) count as 1 / 4 measures, and inline
     field lines such as ``M:2/4`` between ``V: Vocal`` and its music line do
@@ -192,15 +185,30 @@ def abc_structure_summary(abc: str) -> str:
                 sections[-1][1] += int(zm.group(1) or 1)
             else:
                 sections[-1][1] += 1
-    return " / ".join(f"{label} {bars}小节" for label, bars in sections)
+    return [(label, bars) for label, bars in sections]
+
+
+def abc_structure_summary(abc: str) -> str:
+    """Summarise the section tags and bar counts emitted by SheetSage2.
+
+    The ABC is written by ``sheetsage2_abc.score_to_abc``: every measure group
+    starts with a ``% <structure label>`` comment, followed by a ``V: Vocal``
+    line with that group's music and a ``V: Ins`` line.  Counting the complete
+    measures on the Vocal lines gives a compact "section -> bars" map that the
+    LLM can use to keep the generated lyrics structurally identical to the
+    reference song (same number of sections and lines per section).
+    """
+    return " / ".join(
+        f"{label} {bars}小节" for label, bars in abc_structure_sections(abc)
+    )
 
 
 def abc_structure_timeline(abc: str) -> list[tuple[str, float, float]]:
     """Read ``% label`` + ``% @time: start-end`` comments emitted by score_to_abc.
 
     Returns coalesced ``(label, start_sec, end_sec)`` entries.  Older ABC files
-    without ``@time`` comments yield an empty list, so callers keep the legacy
-    bar-count based fallback.
+    without ``@time`` comments yield an empty list; callers can fall back to
+    :func:`estimated_abc_structure_timeline`.
     """
     timeline: list[tuple[str, float, float]] = []
     last_label = ""
@@ -222,12 +230,45 @@ def abc_structure_timeline(abc: str) -> list[tuple[str, float, float]]:
     return timeline
 
 
+def estimated_abc_structure_timeline(abc: str) -> list[tuple[str, float, float]]:
+    """Estimate section times from ``% label`` bar counts, BPM and meter.
+
+    ComfyUI's SheetSage2 implementation on some platforms (including 0.49.x
+    on Windows) writes only ``% label`` comments and omits the ``% @time``
+    timestamps emitted by newer builds.  Without timestamps the composer hint
+    lost its time axis entirely.  Here each section is advanced by its bar
+    count using one bar of ``numerator/denominator`` as
+    ``numerator / denominator * 4 * 60 / bpm`` seconds.
+    """
+    meta = parse_abc_header(abc)
+    bpm = meta.get("bpm") or 0
+    meter = meta.get("meter") or ""
+    try:
+        numerator_text, denominator_text = meter.split("/", 1)
+        numerator = int(numerator_text)
+        denominator = int(denominator_text)
+    except (ValueError, AttributeError):
+        return []
+    if bpm <= 0 or numerator <= 0 or denominator <= 0:
+        return []
+    bar_seconds = (numerator / denominator) * 4.0 * 60.0 / float(bpm)
+    timeline: list[tuple[str, float, float]] = []
+    cursor = 0.0
+    for label, bars in abc_structure_sections(abc):
+        if bars <= 0:
+            continue
+        end = cursor + bars * bar_seconds
+        timeline.append((label, cursor, end))
+        cursor = end
+    return timeline
+
+
 def structure_hint(abc: str) -> str:
     """Chinese instruction appended to the caption/思路 for the cover template."""
     summary = abc_structure_summary(abc)
     if not summary:
         return ""
-    timeline = abc_structure_timeline(abc)
+    timeline = abc_structure_timeline(abc) or estimated_abc_structure_timeline(abc)
     parts = [f"原曲结构（由ABC提取）：{summary}"]
     if timeline:
         entries = " / ".join(
