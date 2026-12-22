@@ -1,13 +1,13 @@
 r"""Qwen4 Strata（本机便携版）运行时桥接。
 
-把 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable` 便携包当作一个外部推理服务使用：
-- 用便携包自带的 `core\Launcher.ps1` 按需启动/停止；
+把便携包（Qwen4-Universal-Portable）当作一个外部推理服务使用：
+- 用便携包自带的 `core\Launcher.ps1` 按需启动/停止（支持多模型：`-ModelId` + `-ProfileId`）；
 - 走它自己的 OpenAI 兼容端点 `POST /v1/chat/completions`；
 - 调用前清理 ComfyUI 的显存与内存（便携启动器要求 GPU 空闲 > 1500 MiB 才肯启动）；
 - 调用后 `POST /unload` 释放引擎显存/内存，端口进程保留（下次请求自动重载）。
 
-不复制权重、不改引擎、不重新打包。所有档位（profile）都从
-`config\model.json` 的 tiers 读取，默认 `64k-df2`（Q2 · 64K · DFlash2）。
+不复制权重、不改引擎、不重新打包。模型与档位从 `config\models.json` 读取
+（旧版单模型包回退到 `config\model.json`）；默认档位仍为 `64k-df2`。
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from pathlib import Path
 
 LOGGER = logging.getLogger("ComfyUI.Qwen4Strata")
 
-DEFAULT_TOOLKIT = r"D:\Ai\Qwen4-35B-GSQ-RCO-Portable"
+DEFAULT_TOOLKIT = r"D:\Ai\Qwen4-Universal-Portable"
 DEFAULT_PROFILE = "64k-df2"
 FOLLOW_DEFAULT = "跟随便携版默认"
 
@@ -109,22 +109,138 @@ def toolkit_dir(value=None) -> Path:
     return path.resolve()
 
 
+def _catalog(root: Path) -> dict:
+    return _read_json(root / "config" / "models.json")
+
+
+def _model_entries(root: Path) -> list[dict]:
+    """读取新版多模型便携包的 config/models.json 模型列表。"""
+    entries = _catalog(root).get("models")
+    if isinstance(entries, dict):
+        result = []
+        for key, value in entries.items():
+            if isinstance(value, dict):
+                item = dict(value)
+                item.setdefault("id", key)
+                if item.get("id"):
+                    result.append(item)
+        return result
+    if isinstance(entries, list):
+        return [item for item in entries if isinstance(item, dict) and item.get("id")]
+    return []
+
+
+def _has_model_catalog(root: Path) -> bool:
+    return bool(_model_entries(root))
+
+
+def _model_ids(root: Path) -> list[str]:
+    ids: list[str] = []
+    for entry in _model_entries(root):
+        model_id = str(entry.get("id") or "").strip()
+        if model_id and model_id not in ids:
+            ids.append(model_id)
+    return ids
+
+
+def model_options(toolkit=None) -> list[str]:
+    """便携包可选的模型 id 列表，末尾追加『跟随便携版默认』。"""
+    try:
+        root = toolkit_dir(toolkit)
+    except RuntimeError:
+        return [FOLLOW_DEFAULT]
+    ids = _model_ids(root)
+    if not ids:
+        return [FOLLOW_DEFAULT]
+    if FOLLOW_DEFAULT not in ids:
+        ids.append(FOLLOW_DEFAULT)
+    return ids
+
+
+def default_model(toolkit=None) -> str:
+    """节点下拉的默认模型：last_model → default_model → 首个模型。"""
+    try:
+        root = toolkit_dir(toolkit)
+    except RuntimeError:
+        return FOLLOW_DEFAULT
+    ids = _model_ids(root)
+    if not ids:
+        return FOLLOW_DEFAULT
+    settings = _read_json(root / "config" / "launcher.settings.json")
+    for candidate in (
+        settings.get("last_model"),
+        settings.get("default_model"),
+        _catalog(root).get("default_model"),
+    ):
+        if candidate and str(candidate) in ids:
+            return str(candidate)
+    return ids[0]
+
+
+def _effective_model(root: Path, model=None) -> str:
+    """把节点模型选项解析成具体模型 id；旧版包返回空串（不传 -ModelId）。"""
+    ids = _model_ids(root)
+    if not ids:
+        return ""
+    raw = str(model or "").strip()
+    if raw and raw != FOLLOW_DEFAULT:
+        if raw not in ids:
+            raise ValueError(
+                f"未知的 Strata 模型：{raw}。可选：{', '.join(ids)}（或『{FOLLOW_DEFAULT}』）"
+            )
+        return raw
+    settings = _read_json(root / "config" / "launcher.settings.json")
+    for candidate in (
+        settings.get("last_model"),
+        settings.get("default_model"),
+        _catalog(root).get("default_model"),
+    ):
+        if candidate and str(candidate) in ids:
+            return str(candidate)
+    return ids[0]
+
+
+def _model_tiers(root: Path, model_id: str) -> list[str]:
+    """某个模型可用的档位 id（按 models.json 的 tiers 顺序）。"""
+    for entry in _model_entries(root):
+        if str(entry.get("id")) != model_id:
+            continue
+        tiers: list[str] = []
+        for tier in entry.get("tiers") or []:
+            if not isinstance(tier, dict) or tier.get("available") is False:
+                continue
+            tid = str(tier.get("id") or "").strip()
+            if tid and tid not in tiers:
+                tiers.append(tid)
+        return tiers
+    return []
+
+
 def tier_options(toolkit=None) -> list[str]:
-    """便携包的全部可用档位 id，末尾追加『跟随便携版默认』。"""
+    """便携包的全部可用档位 id（多模型取并集），末尾追加『跟随便携版默认』。"""
     try:
         root = toolkit_dir(toolkit)
     except RuntimeError:
         return [DEFAULT_PROFILE, FOLLOW_DEFAULT]
-    model = _read_json(root / "config" / "model.json")
-    tiers = []
-    for tier in model.get("tiers") or []:
-        if not isinstance(tier, dict):
-            continue
-        if tier.get("available") is False:
-            continue
-        tid = str(tier.get("id") or "").strip()
-        if tid and tid not in tiers:
-            tiers.append(tid)
+    tiers: list[str] = []
+    if _has_model_catalog(root):
+        for entry in _model_entries(root):
+            for tier in entry.get("tiers") or []:
+                if not isinstance(tier, dict) or tier.get("available") is False:
+                    continue
+                tid = str(tier.get("id") or "").strip()
+                if tid and tid not in tiers:
+                    tiers.append(tid)
+    else:
+        model = _read_json(root / "config" / "model.json")
+        for tier in model.get("tiers") or []:
+            if not isinstance(tier, dict):
+                continue
+            if tier.get("available") is False:
+                continue
+            tid = str(tier.get("id") or "").strip()
+            if tid and tid not in tiers:
+                tiers.append(tid)
     if not tiers:
         tiers = [DEFAULT_PROFILE]
     if FOLLOW_DEFAULT not in tiers:
@@ -140,9 +256,41 @@ def default_tier(toolkit=None) -> str:
     return options[0]
 
 
-def resolve_profile(toolkit: Path, profile) -> str:
-    """把节点上的档位选项解析成实际的 profile id。"""
+def resolve_profile(toolkit: Path, profile, model=None) -> str:
+    """把节点上的档位选项解析成实际的 profile id（支持按模型解析默认档位）。"""
     raw = str(profile or "").strip()
+    if _has_model_catalog(toolkit):
+        model_id = _effective_model(toolkit, model)
+        valid = _model_tiers(toolkit, model_id)
+        if not valid:
+            valid = [v for v in tier_options(toolkit) if v != FOLLOW_DEFAULT]
+        if not raw or raw == FOLLOW_DEFAULT:
+            settings = _read_json(toolkit / "config" / "launcher.settings.json")
+            per_model = settings.get("last_profile_by_model")
+            if isinstance(per_model, dict):
+                candidate = str(per_model.get(model_id) or "").strip()
+                if candidate in valid:
+                    return candidate
+            if str(settings.get("last_model") or "") == model_id:
+                candidate = str(settings.get("last_profile") or "").strip()
+                if candidate in valid:
+                    return candidate
+            if str(settings.get("default_model") or "") == model_id:
+                candidate = str(settings.get("default_profile") or "").strip()
+                if candidate in valid:
+                    return candidate
+            for entry in _model_entries(toolkit):
+                if str(entry.get("id")) == model_id:
+                    candidate = str(entry.get("recommended_profile") or "").strip()
+                    if candidate in valid:
+                        return candidate
+            return valid[0]
+        if raw not in valid:
+            raise ValueError(
+                f"未知的 Strata 启动档位：{raw}（模型 {model_id}）。可选：{', '.join(valid)}"
+            )
+        return raw
+    # 旧版单模型包（config/model.json）
     if not raw or raw == FOLLOW_DEFAULT:
         settings = _read_json(toolkit / "config" / "launcher.settings.json")
         raw = str(settings.get("default_profile") or "").strip() or DEFAULT_PROFILE
@@ -276,6 +424,7 @@ class StrataServer:
         self,
         toolkit=None,
         *,
+        model=None,
         profile=DEFAULT_PROFILE,
         alias="yue2-composer",
         auto_start=True,
@@ -288,7 +437,8 @@ class StrataServer:
         request_timeout=900.0,
     ) -> None:
         self.toolkit = toolkit_dir(toolkit)
-        self.profile = resolve_profile(self.toolkit, profile)
+        self.model_id = _effective_model(self.toolkit, model)
+        self.profile = resolve_profile(self.toolkit, profile, model=self.model_id or None)
         settings = _read_json(self.toolkit / "config" / "launcher.settings.json")
         self.port = int(settings.get("port") or 8095)
         self.host = "127.0.0.1"
@@ -377,13 +527,15 @@ class StrataServer:
     def _instance_state(self) -> dict:
         return _read_json(self.toolkit / "state" / "instance.json")
 
-    def _run_launcher(self, action: str, *, profile: str | None = None, force: bool = False,
-                      timeout: float = 120.0) -> dict:
+    def _run_launcher(self, action: str, *, model: str | None = None, profile: str | None = None,
+                      force: bool = False, timeout: float = 120.0) -> dict:
         command = [
             _powershell(), "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(_launcher(self.toolkit)),
             "-Action", action,
         ]
+        if action in ("start", "restart") and model:
+            command += ["-ModelId", model]
         if profile:
             command += ["-ProfileId", profile]
         if action in ("start", "restart"):
@@ -447,14 +599,19 @@ class StrataServer:
         if health is not None:
             state = self._instance_state()
             running_profile = str(state.get("profile") or "").strip()
-            if running_profile and running_profile != self.profile:
+            running_model = str(state.get("model_id") or "").strip()
+            profile_changed = bool(running_profile and running_profile != self.profile)
+            model_changed = bool(self.model_id and running_model and running_model != self.model_id)
+            if profile_changed or model_changed:
                 if not self.auto_start:
                     raise RuntimeError(
-                        f"Qwen4 Strata 正在运行档位 {running_profile}，与请求的档位 {self.profile} 不同；"
-                        "启用『自动启动』后节点会自动停服并切到所选档位。"
+                        f"Qwen4 Strata 正在运行（模型 {running_model or '未知'} / 档位 {running_profile or '未知'}），"
+                        f"与请求的（模型 {self.model_id or '默认'} / 档位 {self.profile}）不同；"
+                        "启用『自动启动』后节点会自动停服并切换到所选模型/档位。"
                     )
                 self._emit(
-                    f"[Qwen4 Strata] 当前运行档位 {running_profile}，切换到 {self.profile}…"
+                    f"[Qwen4 Strata] 当前运行（模型 {running_model or '未知'} / 档位 {running_profile or '未知'}），"
+                    f"切换到（模型 {self.model_id or '默认'} / 档位 {self.profile}）…"
                 )
                 self._run_launcher("stop", force=True, timeout=120.0)
                 health = None
@@ -463,14 +620,15 @@ class StrataServer:
             if not self.auto_start:
                 raise RuntimeError(
                     f"Qwen4 Strata（便携版）未运行（{self.base_url}），且节点未启用自动启动。"
-                    f"请先手动启动档位 {self.profile}，或勾选自动启动。"
+                    f"请先手动启动模型 {self.model_id or '默认'} / 档位 {self.profile}，或勾选自动启动。"
                 )
             self._emit(
-                f"[Qwen4 Strata] 启动便携版（档位 {self.profile}，端口 {self.port}）；"
+                f"[Qwen4 Strata] 启动便携版（模型 {self.model_id or '默认'}，档位 {self.profile}，端口 {self.port}）；"
                 "首次加载引擎可能需要 1~3 分钟…"
             )
             result = self._run_launcher(
-                "start", profile=self.profile, force=False, timeout=self.startup_timeout
+                "start", model=self.model_id or None, profile=self.profile,
+                force=False, timeout=self.startup_timeout
             )
             if not self._wait_health(timeout=120.0):
                 raise RuntimeError(
@@ -479,7 +637,9 @@ class StrataServer:
                 )
             self._emit("[Qwen4 Strata] 便携版服务已就绪")
         else:
-            self._emit(f"[Qwen4 Strata] 便携版服务已在运行（档位 {self.profile}）")
+            self._emit(
+                f"[Qwen4 Strata] 便携版服务已在运行（模型 {self.model_id or '默认'}，档位 {self.profile}）"
+            )
 
         self.model = self._resolve_model_id()
         health = self._health() or {}

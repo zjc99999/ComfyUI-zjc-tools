@@ -348,7 +348,7 @@ yue2-prompt-composer/
 
 ## 十一、Strata 后端与 Qwen4 通用提示词优化器（新增）
 
-本扩展现在支持把大语言模型推理交给 **Strata 便携服务**（默认 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable`，默认档位 `64k-df2`），并新增通用节点 **Qwen4 Strata 提示词优化器（通用）**（`Qwen4StrataPromptOptimizer`，分类 `qwen4 tools`）。
+本扩展现在支持把大语言模型推理交给 **Strata 便携服务**（支持新版 `Qwen4-Universal-Portable`：默认目录 `D:\Ai\Qwen4-Universal-Portable`，模型来自 `config\models.json`，档位来自各模型 tiers，节点默认档位 `64k-df2`），并新增通用节点 **Qwen4 Strata 提示词优化器（通用）**（`Qwen4StrataPromptOptimizer`，分类 `qwen4 tools`）。
 
 ### 1. YuE2 / ACE 节点新增可选输入
 - `LLM后端`（三选一）：
@@ -358,24 +358,37 @@ yue2-prompt-composer/
   - `Qwen4 Strata（本机便携版）`：改用本机 Qwen4 便携版服务（按需自动启动、用后卸载）；此时忽略 llm_model/vision_model/llama参数。
   - 兼容旧工作流：旧值 `llama.cpp（原）` 按“自动”处理（优先外部 llama-server，缺运行时回退内嵌）。
 - 选择 Strata 时额外使用：
-  - `Strata工具包目录`：便携版根目录（含 `core\Launcher.ps1`、`config\profiles.json`），留空用默认目录。
-  - `Strata启动档位`：默认 `64k-df2`；不同档位加载的模型/上下文配置不同；`跟随便携版默认` 表示不指定档位。
+  - `Strata工具包目录`：便携版根目录（含 `core\Launcher.ps1`、`config\models.json`），留空用默认目录。
+  - `Strata模型`：来自便携版 `config\models.json`（如 `uncensored-q4` / `uncensored-iq2xs` / `gsq-rco-q2` / `gsq-rco-q4`）；`跟随便携版默认` 表示按 `launcher.settings.json` 的 `last_model`/`default_model` 解析。
+  - `Strata启动档位`：默认 `64k-df2`；档位来自便携版 `config\models.json` 各模型 tiers（`128k`/`128k-df2`/`64k`/`64k-df2`/`256k`/`256k-df2`，其中 `64k-df2`/`256k-df2` 在便携包中标记为实验/未实测）；`跟随便携版默认` 按 `launcher.settings.json` 的 `last_profile_by_model`/`last_profile`/`default_profile`/`recommended_profile` 解析。
+  - 切换模型或档位时，节点检测到 state 的 `model_id`/`profile` 不同会先 `-Action stop -Force` 再以 `-ModelId <model> -ProfileId <tier>` 启动新服务（不会在旧服务上强行重启）。
   - `Strata自动启动`（默认 True）：服务未运行时自动执行 Launcher 启动并 `/load`。
   - `Strata用后卸载`（默认 True）：调用完成后 `/unload` 释放显存，服务进程保留，下次直接 `/load`。
 - 原理：`strata_runtime.py` 在每次使用前先清空 ComfyUI 已加载模型和显存/内存，避免与 Qwen4 争显卡；服务地址 `http://127.0.0.1:8095`，请求 `/v1/chat/completions` 并带 JSON Schema 结构化输出（YuE2：`yue2-composer`，ACE：`ace_composer`）。
 
 ### 2. Qwen4 Strata 提示词优化器（通用）
-- 输入：`提示词`、`目标类型`（通用图像 / 通用视频 / 通用音乐 / 自定义）、`seed`、`max_tokens`（默认 2048）、`temperature`、`重试次数`，以及 Strata 目录/档位/自动启动/用后卸载；可选 `总体思路`、`自定义系统提示词`、`自定义JSON结构`、`参考图片`（以 data URL 传给 qwen4 多模态接口）。
+- 输入：`提示词`、`目标类型`（通用图像 / 通用视频 / 通用音乐 / 自定义）、`seed`、`max_tokens`（默认 2048）、`temperature`、`重试次数`，以及 Strata 目录/模型/档位/自动启动/用后卸载；可选 `总体思路`、`自定义系统提示词`、`自定义JSON结构`、`参考图片`（以 data URL 传给 qwen4 多模态接口）。
 - 输出：
   - `优化提示词`：可直接接 PreviewAny / SaveText / 下游节点。
   - `结构化结果JSON`：按目标类型返回（通用图像：`优化提示词`/`负面提示词`/`要点`；通用视频：`优化提示词`/`镜头与运动`/`时长建议`/`要点`；通用音乐：`优化提示词`/`风格描述`/`歌词`/`要点`；自定义：按 `自定义JSON结构` 定义校验并返回）。
 - 默认档位 `64k-df2`，model alias 为 `qwen4-prompt-optimizer`。
 
 ### 3. 依赖与排查
-- 需要 Windows PowerShell 与便携版 `core\Launcher.ps1`（`-Action start -ProfileId <id> -NoBrowser -Json` / `-Action stop -Force`）；健康检查 `GET http://127.0.0.1:8095/health`。
+- 需要 Windows PowerShell 与便携版 `core\Launcher.ps1`（`-Action start -ModelId <model> -ProfileId <tier> -NoBrowser -Json` / `-Action stop -Force`）；健康检查 `GET http://127.0.0.1:8095/health`。旧版单模型便携包（无 `config\models.json`）仍按 `config\model.json`/`config\profiles.json` 单模型方式兼容。
 - 首次会加载 Qwen4 35B 模型，是必然的几十秒级等待；任务结束后默认卸载显存、保留服务进程。
 - 离线自测：`python -m py_compile strata_runtime.py qwen4_nodes.py nodes.py __init__.py`；在线验证可直接在画布中运行节点（输出接 PreviewAny / SaveText 查看）。
 
 ### 4. 目录结构新增文件
 - `strata_runtime.py`：Strata 服务生命周期管理（启动/停止/加载/卸载/聊天/JSON Schema 映射）。
 - `qwen4_nodes.py`：`Qwen4StrataPromptOptimizer` 节点。
+
+---
+
+## 十二、更新说明
+
+### 2026-12-22
+- 适配新版 `Qwen4-Universal-Portable`（V2.0）多模型便携包：新增 `Strata模型` 选择；档位按选中模型从 `config\models.json` 的 tiers 读取；模型/档位与当前实例不同时会先 `-Action stop -Force` 再按 `-ModelId <model> -ProfileId <tier>` 启动；旧版单模型便携包（无 `config\models.json`）仍按 `config\model.json`/`config\profiles.json` 兼容。
+- YuE2、ACE（Windows）、Qwen4 通用提示词优化器三个节点均支持选择 Strata 模型；Strata 默认目录更新为 `D:\Ai\Qwen4-Universal-Portable`，默认档位仍为 `64k-df2`。
+- 新增三种 LLM 后端：`ComfyUI 内嵌（llama-cpp-python）`、`外部 llama.cpp（llama-server.exe）`、`Qwen4 Strata（本机便携版）`。
+- 新增通用节点 **Qwen4 Strata 提示词优化器（通用）**（`Qwen4StrataPromptOptimizer`），支持通用图像/视频/音乐/自定义目标类型与 JSON Schema 结构化输出。
+- ACE 提示词合成器标记为 Windows 专用（节点显示名 `ACE 提示词合成器（Windows）`）；ACE 翻唱严格模式增强段落/句数/每句字数约束及自动重试；补充对应模板与 README 说明。

@@ -276,14 +276,22 @@ class Qwen4StrataPromptOptimizer:
                     {
                         "default": toolkit,
                         "multiline": False,
-                        "tooltip": "Qwen4-35B 便携版根目录（内含 core\\Launcher.ps1）。",
+                        "tooltip": "Qwen4 便携版根目录（内含 core\\Launcher.ps1；新版 Qwen4-Universal-Portable 支持多模型）。",
+                    },
+                ),
+                "Strata模型": (
+                    strata_runtime.model_options(),
+                    {
+                        "default": strata_runtime.default_model(),
+                        "tooltip": "便携版要加载的模型（来自 config\\models.json）。切换模型/档位时节点会自动停旧服务再启新服务；"
+                        "『跟随便携版默认』按 launcher.settings.json 的 last_model/default_model 选择。",
                     },
                 ),
                 "启动档位": (
                     strata_runtime.tier_options(),
                     {
                         "default": strata_runtime.default_tier(),
-                        "tooltip": "默认 64k-df2（Q2 · 64K · DFlash2）；可选『跟随便携版默认』。",
+                        "tooltip": "默认 64k-df2（64K · DFlash2）；可选『跟随便携版默认』。",
                     },
                 ),
                 "自动启动": (
@@ -353,6 +361,7 @@ class Qwen4StrataPromptOptimizer:
         temperature,
         重试次数,
         工具包目录,
+        Strata模型,
         启动档位,
         自动启动,
         用后卸载,
@@ -399,6 +408,7 @@ class Qwen4StrataPromptOptimizer:
         try:
             server = strata_runtime.StrataServer(
                 工具包目录,
+                model=Strata模型,
                 profile=启动档位,
                 alias="qwen4-prompt-optimizer",
                 auto_start=bool(自动启动),

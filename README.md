@@ -15,10 +15,10 @@ ComfyUI-zjc-tools/
 │   ├── ACE_ADAPTER.md          ACE 翻唱适配说明（严格翻唱模式、歌词上传/路由）
 │   ├── __init__.py
 │   ├── nodes.py                节点定义（YuE2 / ACE / ACE翻唱 / 歌词上传路由）
+│   ├── qwen4_nodes.py          Qwen4 Strata 通用提示词优化器节点
 │   ├── composer.py             prompt 合成逻辑
-│   ├── llama_runtime.py        本地 GGUF + llama.cpp 运行时
-│   ├── qwen4_nodes.py          Qwen4 Strata 提示词优化器节点
-│   ├── strata_runtime.py       Strata 服务生命周期管理与 JSON Schema 调用
+│   ├── llama_runtime.py        本地 GGUF + llama.cpp 运行时（内嵌 / 外部 llama-server）
+│   ├── strata_runtime.py       Qwen4 Strata 便携服务生命周期管理与 JSON Schema 调用
 │   ├── ace_cover_audio.py      MP3 → ABC/plan 音频转谱
 │   ├── ace_lrc.py              LRC → 结构歌词
 │   ├── model_paths.json
@@ -42,4 +42,4 @@ ComfyUI-zjc-tools/
 
 | 插件 | 说明 |
 | --- | --- |
-| [yue2-prompt-composer](yue2-prompt-composer/README.md) | 一套节点包三条生产线：① YuE2 提示词合成 → `style`（英文）/ `lyrics`（中英）/ `时长`（FLOAT）；② ACE Music V1 Flash 提示词合成 → Caption / Lyrics / 时长（节点在当前发布版标记 Windows 专用）；③ ACE 翻唱 → MP3 转 ABC/plan（SheetSage2）、LRC 转结构歌词、严格翻唱模式与歌词上传/路由节点。共用本地 GGUF + llama.cpp 运行时，支持四类制作类型、全局 LLM 注册表、参考图与容错 JSON 解析；另含 **Qwen4 Strata 提示词优化器**（通用节点）与 Strata 便携服务后端。详见 [README.md](yue2-prompt-composer/README.md) 与 [ACE_ADAPTER.md](yue2-prompt-composer/ACE_ADAPTER.md)。 |
+| [yue2-prompt-composer](yue2-prompt-composer/README.md) | 一套节点包多条生产线：① YuE2 提示词合成 → `style`（英文）/ `lyrics`（中英）/ `时长`（FLOAT）；② ACE Music V1 Flash 提示词合成 → Caption / Lyrics / 时长；③ ACE 翻唱 → MP3 转 ABC/plan（SheetSage2）、LRC 转结构歌词、严格翻唱模式与歌词上传/路由节点；④ Qwen4 Strata 通用提示词优化器（通用图像/视频/音乐/自定义）。LLM 后端三选一：ComfyUI 内嵌 `llama-cpp-python`、外部 `llama-server.exe`、Qwen4 Strata 便携版（适配 `Qwen4-Universal-Portable` V2.0 多模型/多档位，默认 `64k-df2`）。支持四类制作类型、全局 LLM 注册表、参考图与容错 JSON 解析。详见 [ACE_ADAPTER.md](yue2-prompt-composer/ACE_ADAPTER.md) 与 [README.md](yue2-prompt-composer/README.md)。 |

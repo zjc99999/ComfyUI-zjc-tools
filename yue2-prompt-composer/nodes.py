@@ -78,15 +78,23 @@ def _strata_backend_inputs() -> dict:
             {
                 "default": strata_runtime.DEFAULT_TOOLKIT,
                 "multiline": False,
-                "tooltip": "Qwen4-35B 便携版根目录（内含 core\\Launcher.ps1）。",
+                "tooltip": "Qwen4 便携版根目录（内含 core\\Launcher.ps1；新版 Qwen4-Universal-Portable 支持多模型）。",
+            },
+        ),
+        "Strata模型": (
+            strata_runtime.model_options(),
+            {
+                "default": strata_runtime.default_model(),
+                "tooltip": "便携版要加载的模型（来自 config\\models.json）。切换模型/档位时节点会自动停旧服务再启新服务；"
+                "『跟随便携版默认』按 launcher.settings.json 的 last_model/default_model 选择。",
             },
         ),
         "Strata启动档位": (
             strata_runtime.tier_options(),
             {
                 "default": strata_runtime.default_tier(),
-                "tooltip": "默认 64k-df2（Q2 · 64K · DFlash2）。档位来自便携版 config\\model.json，"
-                "可选『跟随便携版默认』。",
+                "tooltip": "默认 64k-df2（64K · DFlash2）。档位来自便携版 config\\models.json，"
+                "可选『跟随便携版默认』；部分档位（如 64k-df2/256k-df2）在便携包中标记为实验/未实测。",
             },
         ),
         "Strata自动启动": (
@@ -100,10 +108,11 @@ def _strata_backend_inputs() -> dict:
     }
 
 
-def _acquire_strata(toolkit_dir, *, profile, alias, auto_start, unload_after, progress=None):
+def _acquire_strata(toolkit_dir, *, profile, alias, auto_start, unload_after, model=None, progress=None):
     """构建并启动一次 Strata 会话（启动失败时尝试释放）。"""
     server = strata_runtime.StrataServer(
         toolkit_dir,
+        model=model,
         profile=profile,
         alias=alias,
         auto_start=auto_start,
@@ -279,6 +288,7 @@ class YuE2PromptComposer:
         自定义视觉模型路径="",
         LLM后端=_default_llm_backend(),
         Strata工具包目录="",
+        Strata模型=strata_runtime.default_model(),
         Strata启动档位=strata_runtime.DEFAULT_PROFILE,
         Strata自动启动=True,
         Strata用后卸载=True,
@@ -331,6 +341,7 @@ class YuE2PromptComposer:
             if use_strata:
                 server = _acquire_strata(
                     Strata工具包目录,
+                    model=Strata模型,
                     profile=Strata启动档位,
                     alias="yue2-composer",
                     auto_start=bool(Strata自动启动),
@@ -522,6 +533,7 @@ class AceMusicPromptComposer:
         主题思想="",
         LLM后端=_default_llm_backend(),
         Strata工具包目录="",
+        Strata模型=strata_runtime.default_model(),
         Strata启动档位=strata_runtime.DEFAULT_PROFILE,
         Strata自动启动=True,
         Strata用后卸载=True,
@@ -687,7 +699,7 @@ class AceMusicPromptComposer:
             user_prompt = composer.ace_build_user_prompt(idea, 制作类型, int(目标时长秒))
 
         model_desc = (
-            f"Qwen4 Strata 便携版（目录 {strata_root}，档位 {Strata启动档位}）"
+            f"Qwen4 Strata 便携版（目录 {strata_root}，模型 {Strata模型}，档位 {Strata启动档位}）"
             if use_strata
             else str(model_path)
         )
@@ -725,12 +737,14 @@ class AceMusicPromptComposer:
             load_started = time.time()
             if use_strata:
                 ACE_LOGGER.info(
-                    "[ACE提示词] 正在连接 Qwen4 Strata 便携版（目录：%s，档位：%s；未运行时会自动启动并加载引擎）…",
+                    "[ACE提示词] 正在连接 Qwen4 Strata 便携版（目录：%s，模型：%s，档位：%s；未运行时会自动启动并加载引擎）…",
                     strata_root,
+                    Strata模型,
                     Strata启动档位,
                 )
                 server = _acquire_strata(
                     strata_root,
+                    model=Strata模型,
                     profile=Strata启动档位,
                     alias=ACE_MODEL_ALIAS,
                     auto_start=bool(Strata自动启动),
