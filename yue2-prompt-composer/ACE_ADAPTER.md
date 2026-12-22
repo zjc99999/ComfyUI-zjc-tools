@@ -35,24 +35,25 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 
 **ACE 提示词合成器** 输出：
 
-1. `Caption` (STRING)：非空英文声音描述；非英文歌词时必须点名语言；`Caption + Lyrics ≤ 4096`。
-2. `Lyrics` (STRING)：结构标签独占行；空字符串表示纯音乐；纯音乐模式只保留标签行。
+1. `Caption` (STRING)：非空英文声音描述；非英文歌词时必须点名语言；纯音乐时仅描述器乐；`Caption + Lyrics ≤ 4096`。
+2. `Lyrics` (STRING)：非纯音乐时结构标签独占行，空字符串表示纯音乐；纯音乐模式固定返回空字符串（ACE 内部转 `[Instrumental]`）。
 3. `时长` (FLOAT)：10–600 秒，直连 ACE 工作流的 `Maximum duration`。
 
-制作类型：
+制作类型（Windows `AceMusicPromptComposer` 与 Ubuntu `AceMusicPromptComposerUbuntu` 共用同一套规则）：
 
 | ACE 节点制作类型 | 行为 |
 | --- | --- |
-| 歌曲创作 | 生成自由 Caption + 带结构标签歌词；plan/abc 交给 ACE 节点 6 |
-| 纯音乐 | Caption 只描述器乐；Lyrics 只输出标签行（ACE 内部转 `[Instrumental]`） |
-| 翻唱 | 生成风格与歌词；abc/plan 来自 `AceCoverAudioToScorePlan`。可把该节点的 `caption` 输出接到「思路」，让 LLM 按解析出的调性/速度/拍号生成 Caption。`严格约束原歌词` 开启且参考歌词有完整明确的段落标签时，按已确认结构对齐二创新词；结构无法确认时不要结构标签，但仍保持原歌词句数与每句字数允许范围（约 ±20%，至少 ±1 字），只输出纯歌词（不把原词正文喂给模型） |
+| 歌曲创作 | 生成英文 Caption + 带 ACE 结构标签歌词；参考歌词可确认结构时按该结构的标签/顺序/段落数/每段句数/每句字数范围对齐，无结构时把参考歌词仅作主题/情绪参考并按 ACE 歌曲创作模板自拟标签化结构，不得输出无标签纯歌词；plan/abc 交给 ACE 节点 6 |
+| 纯音乐 | 不生成歌词，只按主题思想生成英文器乐 Caption（允许 instrumental/no vocals/vocal-free，禁止其他人声/演唱/歌声/歌词描述）；Lyrics 固定空字符串 |
+| 翻唱 | 生成风格与歌词；abc/plan 来自 `AceCoverAudioToScorePlan`。可把该节点的 `caption` 输出接到「思路」，让 LLM 按解析出的调性/速度/拍号生成 Caption。参考歌词有完整明确段落标签时按已确认结构输出标签化歌词并二创新词；无结构标签时只输出无标签纯歌词（严格模式对齐原歌词句数与每句字数范围，约 ±20% 至少 ±1 字；宽松模式自由改写） |
 
-**翻唱的严格 / 宽松模式**：
+**歌词结构、严格 / 宽松模式**：
 
-- `参考歌词`（可选 STRING）：原歌词 txt，可接 `AceCoverLoadLyricsTxt` / `AceCoverLoadCaptionLyricsTxt` / `AceCoverLrcToStructuredLyrics`。
+- `参考歌词`（可选 STRING）：原歌词 txt，可接 `AceCoverLoadLyricsTxt` / `AceCoverLoadCaptionLyricsTxt` / `AceCoverLrcToStructuredLyrics`；纯音乐模式忽略。
+- 参考歌词是否带 ACE 可识别结构标签（`[Verse]`/`[Chorus]` 等）只由参考歌词本身决定，**不受 `严格约束原歌词` 开关影响**。
 - `严格约束原歌词`（BOOLEAN，默认 `True`）：
-  - `True`：LLM 同时生成 Caption 与 Lyrics。若 `参考歌词` 含完整明确的 `[Verse]` 等段落标签（原曲结构已确认），只把段落/句数/每句字数范围统计成结构模板+ `主题思想` 交给模型，要求段落标签、顺序、每段句数对齐并原创新词，每句字数落在允许范围（约 ±20%，至少 ±1 字）；无法确认结构（纯歌词/无段落标签/无参考歌词）时，要求模型不输出任何结构标签，只输出纯歌词，校验时也会剥离标签，若有参考歌词还必须保持相同句数且每句字数落在同一允许范围。生成结果会被查重，三字片段重合≥35% 或最长相同片段≥16 字时判为照抄并重试；已确认结构重试后仍未对齐时，最终去掉结构标签只返回歌词正文，不输出错误结构；未确认结构的纯歌词重试后仍未对齐时保留无结构纯歌词并记录警告。
-  - `False`：LLM 同时生成 Caption 与 Lyrics，`参考歌词` 正文作为参考交给模型，字数、断句、段落不强制对齐。
+  - `True`：LLM 同时生成 Caption 与 Lyrics。已确认结构时只把段落/句数/每句字数范围统计成结构模板 + `主题思想` 交给模型，不提供原词正文，要求标签/顺序/每段句数对齐并原创新词；翻唱未确认结构时要求无标签纯歌词并对齐原歌词句数与每句字数范围；歌曲创作未确认结构（含无参考歌词）时按 ACE 模板自拟标签化结构。生成结果会查重，三字片段重合≥35% 或最长相同片段≥16 字判为照抄并重试；已确认结构重试后仍未对齐时保留当前带 ACE 标签歌词并记录警告（不再剥离标签），未确认结构的纯歌词重试后仍未对齐时保留纯歌词并警告。
+  - `False`：LLM 同时生成 Caption 与 Lyrics；参考歌词正文可作为主题/情绪参考发给模型，不强制字数/断句/段落对齐（翻唱未确认结构仍要求无标签纯歌词；歌曲创作无结构仍要求带 ACE 标签），但仍会做照抄检测（宽松模式仅记录警告，不因照抄重试）。
 
 **Ubuntu 节点**：`AceMusicPromptComposerUbuntu` 的 `Caption` / `Lyrics` / `时长` 契约与上面完全相同（同一套 grammar、模板、校验器）；差异只在 `LLM后端` 的可选项与本机 LMR 相关输入，见 README 第十二节。它不读 Windows 路径的 `llama_server_config.json` / `model_paths.json` / PowerShell 便携启动器。
 

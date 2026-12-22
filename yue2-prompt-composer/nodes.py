@@ -431,7 +431,13 @@ class AceMusicPromptComposer:
             composer.ACE_VALID_TYPES,
             {
                 "default": "歌曲创作",
-                "tooltip": "ACE 基础生成支持的类型：歌曲创作/纯音乐/翻唱。翻唱只生成风格与对齐歌词，abc/plan 由外部转谱节点提供。",
+                "tooltip": (
+                    "ACE 基础生成支持的类型：歌曲创作/纯音乐/翻唱。"
+                    "歌曲创作始终输出带 ACE 结构标签的完整歌词（有参考结构则按参考结构，无结构则按 ACE 模板自拟）；"
+                    "翻唱有参考结构则按参考结构输出标签化歌词，无参考结构则输出无标签纯歌词；"
+                    "纯音乐不生成歌词，只生成英文器乐 Caption，Lyrics 固定为空字符串。"
+                    "翻唱只生成风格与对齐歌词，abc/plan 由外部转谱节点提供。"
+                ),
             },
         )
         required["歌词语言"] = (
@@ -468,10 +474,11 @@ class AceMusicPromptComposer:
                 "default": "",
                 "multiline": True,
                 "tooltip": (
-                    "翻唱专用：粘贴结构歌词（可接『ACE翻唱：LRC转结构歌词』的『结构歌词』输出）。"
-                    "严格模式：若参考歌词含完整明确的 [Verse]/[Chorus] 结构，则按该结构的标签/顺序/句数及每句字数允许范围对齐写全新词（二创）；"
-                    "若无法确认结构（纯歌词、无段落标签），则不输出任何结构标签，但仍保持原歌词相同的句数与每句字数允许范围（约 ±20%，至少 ±1 字）。"
-                    "宽松模式只把它当主题/情绪参考。"
+                    "可接『ACE翻唱：LRC转结构歌词』的『结构歌词』输出。"
+                    "参考歌词是否带 ACE 可识别结构标签只由参考歌词本身决定，不受『严格约束原歌词』开关影响："
+                    "歌曲创作：有可确认结构则按该结构的标签/顺序/句数/字数范围对齐写新词；无结构标签则把参考歌词仅作主题/情绪参考，并按 ACE 歌曲创作模板自拟标签化结构。"
+                    "翻唱：有可确认结构则按该结构对齐写新词；无结构标签则不输出任何结构标签、只输出纯歌词正文（严格模式仍对齐句数/每句字数，宽松模式自由改写）。"
+                    "纯音乐：忽略参考歌词，仅生成英文器乐 Caption。"
                 ),
             },
         )
@@ -480,9 +487,10 @@ class AceMusicPromptComposer:
             {
                 "default": True,
                 "tooltip": (
-                    "开启（默认）：参考歌词结构可确认（含完整段落标签）时，按段落标签/顺序/每段句数及每句字数允许范围对齐写全新词（二创）；"
-                    "结构无法确认时不要结构标签，但仍保持相同句数与每句字数允许范围（约 ±20%，至少 ±1 字），只输出纯歌词正文。均不照抄原词；"
-                    "关闭：仅参考主题与情绪，段落与字数都可自由改写。"
+                    "不影响参考歌词结构是否确认：只要参考歌词含完整明确的 ACE 结构标签，三种模式都按该结构对齐（歌曲创作/翻唱）。"
+                    "开启（默认）：严格二创——参考结构可确认时对齐标签/顺序/句数/每句字数；翻唱无结构时对齐原歌词句数与每句字数但不要结构标签；并检测是否照抄原词。"
+                    "关闭：宽松模式——不强制句数/字数对齐，允许自由改写段落与句式，但仍禁止照抄原词；歌曲创作有参考结构时仍按参考结构对齐（参考歌词结构确认与严格开关无关）。"
+                    "纯音乐不使用参考歌词。"
                     "可接『ACE翻唱：LRC转结构歌词』的『严格约束』输出。"
                 ),
             },
@@ -498,10 +506,12 @@ class AceMusicPromptComposer:
         "【Windows 专用】当前版本依赖 Windows 下的 llama-server.exe / PowerShell 与 Windows 路径配置，"
         "Ubuntu 直接同步会找不到引擎或模型。"
         "用本地 GGUF 大模型按 ACE Music V1 Flash 的格式生成 Caption（描述声音，非空）、"
-        "Lyrics（结构标签独占行）与时长（秒, FLOAT）。"
-        "『总体思路』决定声音气质与 Caption；独立的『主题思想』决定每一句唱词写什么内容，"
-        "大模型紧扣它创作、不再随机；『参考歌词』若结构可确认则决定段落/句数/字数结构，"
-        "无法确认时不输出结构标签，但仍按原歌词句数与每句字数允许范围对齐纯歌词。"
+        "Lyrics 与时长（秒, FLOAT）。三种制作类型的歌词规则与 Ubuntu 版一致："
+        "歌曲创作始终输出带 ACE 结构标签的完整歌词（有参考结构按参考结构，否则按 ACE 模板自拟）；"
+        "翻唱有确认的参考结构则按结构输出标签化歌词，否则只输出无标签纯歌词正文；"
+        "纯音乐不生成歌词，只生成英文器乐 Caption，Lyrics 固定为空字符串。"
+        "『总体思路』决定声音气质与 Caption；独立的『主题思想』决定每一句唱词写什么内容；"
+        "『参考歌词』只决定结构（是否带 ACE 结构标签由参考歌词本身决定，不受严格开关影响）。"
         "前两路直接连 ACE 基础生成工作流的 Caption/Lyrics 输入，第三路连 Maximum duration。"
         "不输出 plan/abc：基础生成节点会自行生成曲谱；翻唱场景请用外部转谱节点。"
         "出完立刻卸载 LLM 释放显存。"
@@ -555,113 +565,134 @@ class AceMusicPromptComposer:
         base_idea = idea  # original idea without the strict-lyrics appendix
         theme = str(主题思想 or "").strip()
 
+        mode = str(制作类型 or "").strip()
         strict = 严格约束原歌词 is not False
         reference_lyrics = str(参考歌词 or "").strip()
-        # Strict cover mode aligns Lyrics to the reference only when the
-        # reference carries a CONFIRMED explicit section structure.  Without
-        # confirmable structure the model must emit plain lyrics and no
-        # [Verse]/[Chorus]/[Intro] tags at all.
-        structure_confirmed = bool(
-            reference_lyrics
-            and strict
-            and composer.lyrics_has_confirmed_structure(reference_lyrics)
+        # 参考歌词是否带有 ACE 可识别的结构标签，只由参考歌词本身决定，
+        # 不再受“严格约束原歌词”开关影响。三种制作类型的歌词规则：
+        #   歌曲创作：始终生成标签化歌词；有参考结构则按参考结构，无结构则按 ACE 模板自拟结构。
+        #   翻唱：有参考结构则按参考结构生成标签化歌词；无结构标签时生成无标签纯歌词。
+        #   纯音乐：不生成歌词，只根据主题思想生成 ACE 标准 Caption，Lyrics 返回空字符串。
+        reference_structure_confirmed = bool(
+            reference_lyrics and composer.lyrics_has_confirmed_structure(reference_lyrics)
         )
-        # Caption always generates; Lyrics either aligns to confirmed structure
-        # or is plain structure-free lyrics (caption_only is retired).
-        caption_only = False
+        structure_confirmed = reference_structure_confirmed
+        caption_only = mode == "纯音乐"
+        plain_lyrics = bool(mode == "翻唱" and not reference_structure_confirmed)
         metric_hint = (
             composer.lyrics_metric_hint(reference_lyrics)
-            if strict and reference_lyrics
+            if reference_lyrics
+            and (structure_confirmed or (mode == "翻唱" and strict))
             else ""
         )
-        # The independent 主题思想 is the CONTENT driver: every line must express
-        # it. 参考歌词 only supplies the STRUCTURE (sections/line counts/syllables).
-        if theme:
-            structure_note = (
-                "主题思想决定『写什么』；下面的参考歌词只决定『段落数/句数/字数』的结构。"
-                if structure_confirmed
-                else (
-                    "主题思想决定『写什么』；原曲结构未确认时不要自行添加任何结构标签，"
-                    "但仍必须保持参考歌词相同的句数，并让每句字数尽量落在模板允许范围，"
-                    "只写对应的纯歌词正文。"
-                    if reference_lyrics
-                    else "主题思想决定『写什么』；没有参考歌词时按主题自由创作歌词。"
-                )
-            )
-            idea = (
-                f"{idea}\n\n【歌词主题思想（决定每一句写什么内容）】\n{theme}\n"
-                "【主题思想要求】Lyrics 的每一句唱词都必须紧扣上面的主题思想来写——"
-                "围绕它表达指定的情感、故事与核心信息，不得写与主题无关的内容。"
-                + structure_note
-            )
-        if reference_lyrics:
-            if strict and structure_confirmed:
-                # IMPORTANT: never put the original lyrics' full text into the
-                # LLM prompt in strict mode.  Small local models tend to echo a
-                # supplied lyrics block verbatim (ignoring the theme), which is
-                # exactly the "output is still the original song's lyrics" bug.
-                # Give only the metric template (section / line counts); the
-                # theme above supplies the actual content.
+        content_source = "『歌词主题思想』" if theme else "『总体思路』"
+
+        if not caption_only:
+            if theme:
                 idea = (
-                    f"{idea}\n\n【已确认的原曲歌词结构（来自参考歌词；必须对齐）】\n"
-                    f"{metric_hint}\n"
-                    "【严格二创要求（最高优先级）】\n"
-                    "1. 写出与参考原曲结构对齐的【全新歌词】——段落标签、段落顺序、段落数、"
-                    "每段句数、每句断行必须与上面的模板逐项一致；每句字数必须落在模板"
-                    "括号内给出的允许范围（约 ±20%，至少 ±1 字）。\n"
-                    "2. 每一句歌词的具体内容都必须紧扣最上面的『歌词主题思想』来写，"
-                    "不得写与主题无关的内容；禁止输出原曲的歌词或任何现成歌曲的歌词，"
-                    "禁止照抄、改写或翻译参考原曲的字面用词。\n"
-                    "3. 你没有被提供原曲歌词正文，因此不要去回忆或复述原曲歌词；"
-                    "请完全按上面的结构模板原创新词。\n"
-                    "4. 输出 Lyrics 时每句独占一行，不要把字数标注写进歌词。"
+                    f"{idea}\n\n【歌词主题思想（决定每一句写什么内容）】\n{theme}\n"
+                    "【主题思想要求】Lyrics 的每一句唱词都必须紧扣上面的主题思想来写——"
+                    "围绕它表达指定的情感、故事与核心信息，不得写与主题无关的内容。"
                 )
-            elif strict:
+            if reference_lyrics:
+                if structure_confirmed:
+                    idea = (
+                        f"{idea}\n\n【已确认的原曲歌词结构】\n"
+                        f"{metric_hint}\n"
+                        "【歌词结构要求（最高优先级）】\n"
+                        "1. 写出与参考歌词结构对齐的全新歌词——段落标签、段落顺序、段落数、"
+                        "每段句数、每句断行必须与上面的模板逐项一致；每句字数尽量落在模板"
+                        "括号内给出的允许范围。\n"
+                        f"2. 每一句歌词的具体内容都必须紧扣{content_source}来写，"
+                        "不得写与主题无关的内容；禁止输出原曲的歌词或任何现成歌曲的歌词，"
+                        "禁止照抄、改写或翻译参考原曲的字面用词。\n"
+                        "3. 你没有被提供原曲歌词正文，因此不要去回忆或复述原曲歌词；"
+                        "请完全按上面的结构模板原创新词。\n"
+                        "4. 输出 Lyrics 时每句独占一行，不要把字数标注写进歌词。"
+                    )
+                elif mode == "翻唱":
+                    if strict:
+                        idea = (
+                            f"{idea}\n\n【原曲歌词结构未确认】\n"
+                            f"{metric_hint}\n"
+                            "【翻唱要求（最高优先级）】\n"
+                            "1. 参考歌词没有可确认的 [Verse]/[Chorus] 等 ACE 结构标签，"
+                            "因此不要输出任何结构标签（如 [Verse]、[Chorus]、[Intro]、[Bridge]、[Outro]），"
+                            "也不要自行分段；只输出纯歌词正文，每句独占一行。\n"
+                            "2. 尽量保持与参考歌词相同的句数，并让每句字数落在上面逐句模板允许范围"
+                            "（约 ±20%，至少 ±1 字）；可以按语义断句，但不得把多句拼成一行或把一句拆成多行。\n"
+                            f"3. 每一句歌词的具体内容都必须紧扣{content_source}来写，"
+                            "不得写与主题无关的内容；禁止输出原曲的歌词或任何现成歌曲的歌词，"
+                            "禁止照抄、改写或翻译参考原曲的字面用词。\n"
+                            "4. 输出 Lyrics 时每句独占一行，不要把字数标注写进歌词。"
+                        )
+                    else:
+                        idea = (
+                            f"{idea}\n\n【原曲歌词结构未确认】\n"
+                            f"【参考原歌词（宽松模式：仅作主题/情绪参考）】\n{reference_lyrics}\n"
+                            "【翻唱要求（最高优先级）】\n"
+                            "1. 参考歌词没有 [Verse]/[Chorus]/[Intro] 等 ACE 结构标签，"
+                            "因此 Lyrics 不要输出任何结构标签，也不要自行分段；只输出纯歌词正文，每句一行。\n"
+                            f"2. 紧扣{content_source}创作全新歌词；宽松模式下允许自由改写段落、字数与句式，"
+                            "但不得照抄、改写或翻译参考歌词字面。"
+                        )
+                else:  # 歌曲创作 + 参考歌词没有结构标签
+                    idea = (
+                        f"{idea}\n\n【参考歌词没有 ACE 识别的结构标签】\n"
+                        f"参考歌词（仅作主题/情绪参考，禁止照抄其字句）：\n{reference_lyrics}\n"
+                        "【歌曲创作要求（最高优先级）】\n"
+                        "1. 参考歌词没有可确认的 [Verse]/[Chorus] 等段落结构，不要沿用它的无标签格式，"
+                        "也不要输出无标签纯歌词。\n"
+                        "2. 请按 ACE 歌曲创作模板，依据主题思想与目标时长自行设计适当的 ACE 结构标签"
+                        "（如 [Intro]、[Verse]、[Pre-Chorus]、[Chorus]、[Bridge]、[Outro] 等，标签独占一行），"
+                        "输出带结构标签的完整全新歌词。\n"
+                        f"3. 每一句歌词的具体内容都必须紧扣{content_source}来写，"
+                        "不得照抄、改写或翻译参考歌词字面；段落数、句数与每句字数可按歌曲创作需要自由设计。"
+                    )
+            elif mode == "翻唱":
                 idea = (
-                    f"{idea}\n\n【原曲歌词逐句结构模板（未确认段落结构；必须遵循）】\n"
-                    f"{metric_hint}\n"
-                    "【严格二创要求（最高优先级）】\n"
-                    "1. 参考歌词没有可确认的 [Verse]/[Chorus] 等段落结构，因此不要输出任何结构标签"
-                    "（如 [Verse]、[Chorus]、[Intro]），也不要自行分段；只输出对应的纯歌词正文，每句独占一行。\n"
-                    "2. 必须保持与原歌词相同的句数，并让每句字数落在上面模板括号内给出的允许范围"
-                    "（约 ±20%，至少 ±1 字）；可以按语义断句，但不得把多句拼成一行或把一句拆成多行。\n"
-                    "3. 每一句歌词的具体内容都必须紧扣最上面的『歌词主题思想』来写，"
-                    "不得写与主题无关的内容；禁止输出原曲的歌词或任何现成歌曲的歌词，"
-                    "禁止照抄、改写或翻译参考原曲的字面用词。\n"
-                    "4. 输出 Lyrics 时每句独占一行，不要把字数标注写进歌词。"
+                    f"{idea}\n\n【原曲歌词结构未确认】\n"
+                    "没有可用的参考歌词结构标签。Lyrics 不要输出任何 [Verse]/[Chorus]/[Intro] 等结构标签，"
+                    "也不要自行分段；只输出紧扣主题思想的纯歌词正文，每句一行。"
                 )
-            else:
+            else:  # 歌曲创作 + 无参考歌词
                 idea = (
-                    f"{idea}\n\n【参考原歌词（宽松模式：仅作主题/情绪参考）】\n{reference_lyrics}\n"
-                    "宽松模式下允许自由改写段落、字数与句式，不必对齐原歌词的字数与断句，"
-                    "但必须紧扣主题思想创作全新的歌词，不得照抄原歌词字面。"
+                    f"{idea}\n\n【歌曲创作：无参考歌词结构】\n"
+                    "没有可用的参考歌词结构。请按 ACE 歌曲创作模板，依据主题思想与目标时长自行设计"
+                    "适当的 ACE 结构标签（如 [Verse]、[Chorus]、[Bridge]、[Outro] 等，标签独占一行），"
+                    "输出带结构标签的完整全新歌词；不得输出无标签纯歌词。"
                 )
-        elif strict and 制作类型 == "翻唱":
-            idea = (
-                f"{idea}\n\n【原曲歌词结构未确认】\n"
-                "没有可确认的原曲歌词结构。不要输出任何 [Verse]/[Chorus]/[Intro] 等结构标签，"
-                "也不要自行分段；只输出对应的歌词正文，每句一行。"
-            )
-        if reference_lyrics:
-            if strict:
-                mode_desc = (
-                    "严格二创（原曲结构已确认：段落结构对齐）"
-                    if structure_confirmed
-                    else "严格二创（原曲结构未确认：纯歌词、不输出结构标签）"
-                )
-            else:
-                mode_desc = "宽松参考"
+
+        if caption_only:
             ACE_LOGGER.info(
-                "[ACE提示词] 参考歌词模式：%s | 参考歌词 %d 字符 | 结构确认=%s | 主题思想=%s",
+                "[ACE提示词] 纯音乐模式：不生成歌词，仅根据主题思想生成 ACE Caption | "
+                "忽略参考歌词 %d 字符 | 主题思想=%s",
+                len(reference_lyrics),
+                (theme[:80] + ("…" if len(theme) > 80 else "")) if theme else "<未填写>",
+            )
+        elif reference_lyrics:
+            if structure_confirmed:
+                mode_desc = "参考歌词结构已确认：输出标签化歌词并按参考结构对齐"
+            elif mode == "翻唱":
+                mode_desc = (
+                    "参考歌词结构未确认：翻唱输出无标签纯歌词"
+                    + ("（严格对齐原歌词句数/每句字数）" if strict else "（宽松参考）")
+                )
+            else:
+                mode_desc = "参考歌词结构未确认：歌曲创作按 ACE 模板生成标签化歌词"
+            ACE_LOGGER.info(
+                "[ACE提示词] 参考歌词模式：%s | 参考歌词 %d 字符 | 结构确认=%s | 严格约束=%s | 主题思想=%s",
                 mode_desc,
                 len(reference_lyrics),
                 "是" if structure_confirmed else "否",
+                "是" if strict else "否",
                 (theme[:80] + ("…" if len(theme) > 80 else "")) if theme else "<未填写>",
             )
-        elif theme:
+        else:
             ACE_LOGGER.info(
-                "[ACE提示词] 无参考歌词，按主题思想自由创作：%s",
-                theme[:80] + ("…" if len(theme) > 80 else ""),
+                "[ACE提示词] 无参考歌词：%s | 主题思想=%s",
+                "翻唱输出无标签纯歌词" if mode == "翻唱" else "歌曲创作按 ACE 模板生成标签化歌词",
+                (theme[:80] + ("…" if len(theme) > 80 else "")) if theme else "<未填写>",
             )
 
         use_strata = strata_runtime.is_strata_backend(LLM后端)
@@ -685,18 +716,42 @@ class AceMusicPromptComposer:
             llama_params = normalize_llama_params(llama参数)
         if caption_only:
             system_prompt = (
-                "你是 ACE Music V1 Flash 的 Caption 生成器。只输出一个 JSON 对象："
-                "{\"Caption\": \"<英文声音描述>\"}。不要输出 Lyrics、plan 等其它字段，"
-                "不要 Markdown、解释或思考过程。Caption 必须是非空的英文声音描述，"
-                "包含人声、编曲、情绪与混音等信息。"
+                "你是 ACE Music V1 Flash 的纯音乐 Caption 生成器。只输出一个 JSON 对象："
+                "{\"Caption\": \"<非空英文器乐声音描述>\"}。"
+                "不要输出 Lyrics、歌词、plan、abc、bpm、key 等其它字段，"
+                "不要 Markdown、解释或思考过程。\n"
+                "Caption 要求：英文、单行、必填非空；只描述器乐声音：体裁、编制乐器、情绪、混音、速度，"
+                "可写 BPM/拍号/调性；允许出现 instrumental / no vocals / vocal-free，"
+                "除此之外禁止出现任何人声、演唱、歌声或歌词描述。"
             )
+            theme_block = theme if theme else "（未填写主题思想，按总体思路表达）"
             user_prompt = (
-                f"歌曲总体思路：\n{base_idea}\n\n制作类型：{制作类型}\n"
-                f"目标时长：约 {int(目标时长秒)} 秒。\n只输出 Caption。"
+                f"歌曲总体思路：\n{base_idea}\n\n"
+                f"【主题思想（Caption 必须体现其情绪、氛围与画面）】\n{theme_block}\n\n"
+                f"制作类型：{mode}\n目标时长：约 {int(目标时长秒)} 秒（ACE 上限 600 秒）。\n"
+                "只输出一个 Caption JSON；不生成任何歌词，Lyrics 输出为空字符串。"
             )
         else:
-            system_prompt = composer.ace_build_system_prompt(制作类型, 歌词语言)
-            user_prompt = composer.ace_build_user_prompt(idea, 制作类型, int(目标时长秒))
+            system_prompt = composer.ace_build_system_prompt(mode, 歌词语言)
+            user_prompt = composer.ace_build_user_prompt(idea, mode, int(目标时长秒))
+            if mode == "翻唱" and not structure_confirmed:
+                _tag_rule = (
+                    "翻唱模式禁止输出空 Lyrics；必须输出带 [Verse]/[Chorus] 等结构标签的实际唱词，"
+                    "按思路里的原曲结构填写，不允许输出空字符串或纯音乐。"
+                )
+                _plain_rule = (
+                    "翻唱模式禁止输出空 Lyrics；原曲结构未确认时只输出纯歌词正文（每句一行），"
+                    "不要输出任何 [Verse]/[Chorus] 等结构标签。"
+                )
+                if _tag_rule in system_prompt:
+                    system_prompt = system_prompt.replace(_tag_rule, _plain_rule)
+                else:
+                    system_prompt += "\n" + _plain_rule
+            elif mode == "歌曲创作":
+                system_prompt += (
+                    "\n歌曲创作必须输出带 ACE 结构标签（如 [Verse]、[Chorus] 等，标签独占一行）"
+                    "的完整歌词，不得输出无标签纯歌词。"
+                )
 
         model_desc = (
             f"Qwen4 Strata 便携版（目录 {strata_root}，模型 {Strata模型}，档位 {Strata启动档位}）"
@@ -727,8 +782,6 @@ class AceMusicPromptComposer:
         server = None
         last_error: Exception | None = None
         last_raw = ""
-        # Cover mode with unconfirmed structure: plain lyrics only, no tags.
-        plain_lyrics = 制作类型 == "翻唱" and strict and not structure_confirmed
 
         def _ace_progress(message: str) -> None:
             ACE_LOGGER.info("[ACE提示词] %s", message)
@@ -797,16 +850,32 @@ class AceMusicPromptComposer:
                     )
                     if caption_only:
                         caption = composer.ace_validate_caption(
-                            composer.ace_extract_json(text).get("Caption", ""), 制作类型
+                            composer.ace_extract_json(text).get("Caption", ""), mode
                         )
-                        lyrics = composer.ace_validate_lyrics(reference_lyrics, "翻唱")
+                        # 纯音乐：不生成歌词，也不沿用参考歌词；Lyrics 始终返回空字符串。
+                        lyrics = ""
+                        ACE_LOGGER.info(
+                            "[ACE提示词] 纯音乐生成成功：仅 Caption（%d 字符，英文器乐描述），"
+                            "Lyrics 按规则返回空字符串，总耗时 %.1f 秒",
+                            len(caption),
+                            time.time() - started_at,
+                        )
                         return (caption, lyrics, float(目标时长秒))
                     caption, lyrics = composer.ace_parse_and_validate(
-                        text, 制作类型, require_structure=not plain_lyrics
+                        text, mode, require_structure=not plain_lyrics
                     )
                     if plain_lyrics:
                         lyrics = composer.lyrics_strip_structure(lyrics)
-                    if 制作类型 == "翻唱" and not lyrics.strip():
+                    if mode == "歌曲创作" and not lyrics.strip():
+                        raise ValueError(
+                            "歌曲创作模式不允许空歌词：必须紧扣主题思想输出 ACE 结构标签歌词"
+                            + (
+                                "（按参考歌词结构对齐）"
+                                if structure_confirmed
+                                else "（按 ACE 歌曲创作模板自行设计结构标签）"
+                            )
+                        )
+                    if mode == "翻唱" and not lyrics.strip():
                         if plain_lyrics:
                             raise ValueError(
                                 "翻唱模式不允许空歌词：必须按主题思想输出纯歌词正文"
@@ -837,8 +906,19 @@ class AceMusicPromptComposer:
                                 "[ACE提示词] 宽松模式下输出与原歌词较相似（三字片段重合 %.0f%%），仅提醒不重试",
                                 copy_ratio * 100.0,
                             )
-                    if 制作类型 == "翻唱" and strict and reference_lyrics:
-                        if structure_confirmed:
+                    # 新逻辑：
+                    # - 参考歌词带有 ACE 结构标签时（歌曲创作 / 翻唱都一样），必须按参考结构对齐；
+                    # - 参考歌词没有结构标签时：翻唱输出无标签纯歌词（严格模式下仍对齐原歌词句数/每句字数），
+                    #   歌曲创作按 ACE 模板自行设计标签化结构（无结构模板可对齐，不做句数/字数对齐）。
+                    check_structure = bool(reference_lyrics and structure_confirmed)
+                    check_plain_metrics = bool(
+                        strict
+                        and reference_lyrics
+                        and not structure_confirmed
+                        and mode == "翻唱"
+                    )
+                    if check_structure or check_plain_metrics:
+                        if check_structure:
                             mismatches = composer.lyrics_metric_mismatches(
                                 reference_lyrics, lyrics
                             )
@@ -892,12 +972,12 @@ class AceMusicPromptComposer:
                                 continue
                             if structure_confirmed:
                                 ACE_LOGGER.warning(
-                                    "[ACE提示词] 严格模式下结构（段落标签/顺序/每段句数/每句字数）"
-                                    "仍未对齐（%s）；不再输出错误结构，改为去掉结构标签只返回歌词正文：%s",
+                                    "[ACE提示词] 参考歌词结构对齐仍存在偏差（%s）；"
+                                    "重试次数已用完，保留当前带 ACE 结构标签的歌词返回"
+                                    "（不会退化为无标签或空歌词）；参考模板摘要：%s",
                                     detail,
                                     metric_hint[:600],
                                 )
-                                lyrics = composer.lyrics_strip_structure(lyrics)
                             else:
                                 ACE_LOGGER.warning(
                                     "[ACE提示词] 严格模式下纯歌词的%s仍未对齐（%s）；"
@@ -929,22 +1009,44 @@ class AceMusicPromptComposer:
                     if caption_only:
                         correction = (
                             f"上一次输出无效：{exc}。请只输出一个 JSON 对象："
-                            "{\"Caption\": \"<非空英文声音描述>\"}，不要 Lyrics 字段、"
-                            "占位符或解释。"
+                            "{\"Caption\": \"<非空英文器乐声音描述>\"}，"
+                            "不要 Lyrics/歌词字段、占位符或解释；Caption 只描述器乐声音，"
+                            "不得出现人声/演唱/歌声/歌词描述。"
                         )
                     elif "过于相似" in str(exc) or "照抄" in str(exc):
-                        lyrics_rule = (
-                            "段落标签/顺序/每段句数对齐已确认的结构模板，每句字数落在模板允许范围，"
-                            if structure_confirmed
-                            else "不要输出任何结构标签，保持与原歌词相同的句数，每句字数落在模板允许范围，只输出纯歌词正文，每句一行，"
-                        )
+                        if structure_confirmed:
+                            lyrics_rule = (
+                                "段落标签/顺序/每段句数对齐已确认的参考结构模板，每句字数落在模板允许范围，每句独占一行，"
+                            )
+                        elif mode == "歌曲创作":
+                            lyrics_rule = (
+                                "按 ACE 歌曲创作模板输出带 [Verse]/[Chorus] 等结构标签（标签独占一行）的"
+                                "全新歌词，不得输出无标签纯歌词，每句一行，"
+                            )
+                        elif strict:
+                            lyrics_rule = (
+                                "不要输出任何结构标签，保持与原歌词相同的句数，每句字数落在模板允许范围，"
+                                "只输出纯歌词正文，每句一行，"
+                            )
+                        else:
+                            lyrics_rule = "不要输出任何结构标签，只输出纯歌词正文，每句一行，"
                         correction = (
                             "上一次输出把原曲歌词的句子照搬了进来，违反二创规则。"
-                            "请重新只输出一个 JSON 对象：Lyrics 必须紧扣『主题思想』写全新的词，"
+                            "请重新只输出一个 JSON 对象：Lyrics 必须紧扣『主题思想』或『总体思路』写全新的词，"
                             + lyrics_rule
                             + "但不得复用原曲歌词或任何现成歌曲的字句。"
                         )
-                    elif 制作类型 == "翻唱" and "空歌词" in str(exc):
+                    elif mode == "歌曲创作" and "空歌词" in str(exc):
+                        structure_rule = (
+                            "Lyrics 必须按参考歌词结构对齐：段落标签、段落顺序、每段句数、每句字数都要符合参考模板，每句独占一行。"
+                            if structure_confirmed
+                            else "Lyrics 必须按 ACE 歌曲创作模板自行设计结构：输出带 [Verse]/[Chorus] 等 ACE 可识别结构标签（标签独占一行）的完整歌词，不得输出无标签纯歌词或空歌词。"
+                        )
+                        correction = (
+                            "上一次输出违反了歌曲创作规则：Lyrics 不能为空，也不能只有结构标签。"
+                            "请重新只输出一个 JSON 对象，" + structure_rule
+                        )
+                    elif mode == "翻唱" and "空歌词" in str(exc):
                         if plain_lyrics:
                             correction = (
                                 "上一次输出违反了翻唱规则：Lyrics 不能为空，也不能只有结构标签。"
@@ -958,16 +1060,22 @@ class AceMusicPromptComposer:
                                 "等结构标签的中文唱词，段落数、每段行数与思路里的原曲结构一致。"
                             )
                     else:
-                        lyrics_rule = (
-                            "Lyrics 必须保留与已确认原曲结构一致的段落标签与每段句数，每句字数落在模板允许范围；"
-                            if structure_confirmed
-                            else (
+                        if structure_confirmed:
+                            lyrics_rule = (
+                                "Lyrics 必须保留与参考结构一致的段落标签与每段句数，每句字数落在模板允许范围；"
+                            )
+                        elif mode == "歌曲创作":
+                            lyrics_rule = (
+                                "Lyrics 必须按 ACE 歌曲创作模板输出带 [Verse]/[Chorus] 等 ACE 结构标签"
+                                "（标签独占一行）的完整歌词，不得输出无标签纯歌词，每句一行；"
+                            )
+                        elif strict and reference_lyrics:
+                            lyrics_rule = (
                                 "Lyrics 只输出纯歌词正文，每句一行，不要任何结构标签；"
                                 "必须保持与原歌词相同的句数，每句字数落在模板允许范围；"
-                                if strict and 制作类型 == "翻唱" and reference_lyrics
-                                else "Lyrics 只输出纯歌词正文，每句一行，不要任何结构标签；"
                             )
-                        )
+                        else:
+                            lyrics_rule = "Lyrics 只输出纯歌词正文，每句一行，不要任何结构标签；"
                         correction = (
                             f"上一次输出无效：{exc}。请重新只输出一个 JSON 对象："
                             "Caption 必须是非空英文声音描述，Lyrics 必须是实际唱词；"
