@@ -27,6 +27,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 | `nodes.py` | 新增 `AceMusicPromptComposer` / `AceLlamaParams`；`_acquire()` 增加可选 alias 参数；翻唱严格模式按“已确认原结构则对齐，未确认则纯歌词无标签”生成二创新词 |
 | `ace_cover_audio.py` / `ace_lrc.py` | MP3→ABC/plan 头部解析；`structure_hint` 输出 ABC 段落结构与时间轴（优先 `@time`，官方核心默认不输出 `@time` 时按小节数+BPM/拍号估算；精确时间来自本地核心补丁，见 README 第九节）；LRC 时间轴解析、按 ABC 时间轴与结构补 `[Verse]`/`[Chorus]` 标签（两平台通用） |
 | `ace_ubuntu_nodes.py` | `AceMusicPromptComposerUbuntu`：复用 Windows 版提示词/校验/重试，引擎换成内嵌 llama-cpp-python / 外部 llama.cpp（LMR 启动）/ Qwen4 Strata（LMR 启动）三种本机后端；跨平台注册（Linux 原生适用，Windows 可用内嵌后端或配置 LMR 目录） |
+| `yue2_platform_nodes.py` | `YuE2PromptComposerUbuntu` / `YuE2PromptComposerWindows`：YuE2 业务提示词与 `style`/`lyrics` 校验不变，仅把 `LLM后端` 及模型选择分别对齐 `AceMusicPromptComposerUbuntu` 与 `AceMusicPromptComposer`（见 README 第十三节）；Ubuntu 变体内嵌后端不传 `ACE_MODEL_ALIAS` |
 | `web/ace_cover_lyrics_upload.js` | 两个 ACE 文件读取节点的「上传」按钮，上传到 `input/ace_lyrics/` 与 `input/ace_caption_lyrics/` |
 | `templates_ace/` | `歌曲创作.md` / `翻唱.md` / `纯音乐.md` |
 | `__init__.py` / `README.md` / `INSTALL.md` | 注册与文档 |
@@ -70,7 +71,7 @@ ACE Music V1 Flash 的提示词契约与 YuE2 不兼容：
 
 ## 5. 验证方式
 
-- `python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_ubuntu_nodes.py ace_cover_audio.py ace_lrc.py`
+- `python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_ubuntu_nodes.py yue2_platform_nodes.py ace_cover_audio.py ace_lrc.py`
 - 用桩模块注入 `comfy.model_management` / `folder_paths` 后导入包，检查 `NODE_CLASS_MAPPINGS` 及 `AceMusicPromptComposer.INPUT_TYPES()` 可构造。
 - 直接调用 `composer.ace_parse_and_validate()` 校验样例 JSON 的 Caption/Lyrics/4096 字符上限/纯音乐标签行为，以及 `...` 占位符被拒绝。
 - 离线测试：`python _ace_smoke_test.py`、`python _ace_cover_audio_test.py`、`python _ace_lrc_test.py`。

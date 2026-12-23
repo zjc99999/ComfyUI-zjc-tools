@@ -15,7 +15,14 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 /home/zhan/ComfyUI-Scenes/via/custom_nodes/yue2-prompt-composer/
 ```
 
-本仓库的代码已同步到以上三个现有实例。更新时把仓库里改过的**代码/文档**复制过去，重启 ComfyUI。
+本仓库的代码已同步到以下四处（代码/文档一致）：
+
+1. GitHub 主仓库 `https://github.com/zjc99999/ComfyUI-zjc-tools` 的 `yue2-prompt-composer/` 子目录
+2. 项目源码目录 `/run/media/zhan/d/Projects/dsh/yue2/yue2-prompt-composer/`
+3. Windows ComfyUI-video 实例 `/run/media/zhan/d/Ai/00-ComfyUI-Instance/ComfyUI-video/ComfyUI/custom_nodes/yue2-prompt-composer/`
+4. Ubuntu ComfyUI-via 实例 `/home/zhan/ComfyUI-Scenes/via/custom_nodes/yue2-prompt-composer/`
+
+更新时把仓库里改过的**代码/文档**复制过去，重启 ComfyUI。
 
 > **同步时跳过本机配置**：`llama_server_config.json` 与 `model_paths.json` 是每台机器各自维护的本地配置，**不要跨机覆盖**。Windows 用 `D:\Ai\llamacpp\llama-server.exe` / `D:\Ai\llamacpp`；Ubuntu 下把 `llama_server_path` 留空、`library_dirs` 置 `[]`（Ubuntu 节点走内嵌或本机 LMR 后端，不读这些路径）。
 
@@ -39,6 +46,15 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 画布上会同时出现 **ACE 提示词合成器（Windows）** 与 **ACE LLAMA参数**，与 YuE2 两个节点并存。ACE 节点输出 `Caption` / `Lyrics` / `时长`，连到 ACE 基础生成工作流即可；模板在 `templates_ace/`，不需要额外 Python 依赖。契约与边界见 [ACE_ADAPTER.md](ACE_ADAPTER.md)。
 
 > **平台说明**：Windows 下可使用 **ACE 提示词合成器（Windows）**（内部类型 ID `AceMusicPromptComposer`），默认读取 Windows 路径的 `llama_server_config.json`、`model_paths.json` 与 `llama-server.exe`，Qwen4 Strata 便携后端还依赖 PowerShell。**ACE 提示词合成器（Ubuntu）**（内部类型 ID `AceMusicPromptComposerUbuntu`，见下一节）现在在 Windows 与 Linux 均注册；Linux 原生适用三种本机后端，Windows 下可直接使用内嵌 `llama-cpp-python` 后端（LMR 两个后端需把 `LMR项目目录` 指向本机 local-models-router 目录），不依赖上述 Windows 路径与 PowerShell。旧工作流按内部类型 ID 引用，不受显示名影响。
+
+## 新增 YuE2 提示词合成器（Ubuntu / Windows）
+
+由原「YuE2 提示词合成器」拷贝两份，分类仍为 `yue2 tools`，业务提示词、输出键（`音乐描述` / `歌词` / `时长`）与校验规则不变，只替换「LLM 引擎及模型选择」：
+
+- **YuE2 提示词合成器（Ubuntu）**（`yue2_platform_nodes.py`，类型 ID `YuE2PromptComposerUbuntu`）：`LLM后端` 三选一与输入项完全对齐 `ACE 提示词合成器（Ubuntu）`（见下一节），含 `LMR项目目录` / `LMR外部模型` / `LMR_Strata路由` / `LMR自动启动` / `LMR用后释放` / `自定义LMR外部模型ID` / `自定义LMR_Strata路由ID`，不读 `Strata工具包目录` / `Strata启动档位`，也不需要 Windows PowerShell 便携版启动器。内嵌后端沿用 YuE2 的 `style`/`lyrics` grammar（不传 ACE alias）。
+- **YuE2 提示词合成器（Windows）**（`yue2_platform_nodes.py`，类型 ID `YuE2PromptComposerWindows`）：`LLM后端` 及 Strata 相关输入项完全对齐 `ACE 提示词合成器（Windows）`，直接继承原 YuE2 的 `compose()` 业务逻辑。
+
+两个节点在 Windows 与 Linux 均注册；原 `YuE2 提示词合成器` 保持不变，旧工作流不受影响。详细说明见 README 第十三节。
 
 ## 新增 ACE 提示词合成器（Ubuntu）
 
@@ -94,7 +110,7 @@ https://huggingface.co/Comfy-Org/YuE2/resolve/main/audio_encoders/sheetsage2_bf1
 改完代码或模板后，可在仓库根目录离线跑冒烟测试（无需 ComfyUI 启动）：
 
 ```powershell
-python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_ubuntu_nodes.py ace_cover_audio.py ace_lrc.py
+python -m py_compile composer.py llama_runtime.py nodes.py __init__.py ace_ubuntu_nodes.py yue2_platform_nodes.py ace_cover_audio.py ace_lrc.py
 python _ace_smoke_test.py
 python _ace_cover_audio_test.py
 python _ace_lrc_test.py
@@ -108,6 +124,6 @@ python _ace_lrc_test.py
 
 - 新增文件：`strata_runtime.py`（Strata 服务管理）、`qwen4_nodes.py`（`Qwen4StrataPromptOptimizer`）。
 - YuE2 / ACE 提示词合成器新增可选输入：`LLM后端`（三选一：`ComfyUI 内嵌（llama-cpp-python）` / `外部 llama.cpp（llama-server.exe）` / `Qwen4 Strata（本机便携版）`；默认按本机环境选择——有外部 llama-server 用外部，否则有 llama-cpp-python 用内嵌）、`Strata工具包目录`（默认 `D:\Ai\Qwen4-Universal-Portable`；旧工作流中的旧目录如 `D:\Ai\Qwen4-35B-GSQ-RCO-Portable` 不存在时会自动回退到同级或默认的 `Qwen4-Universal-Portable`）、`Strata启动档位`（默认 `64k-df2`）、`Strata自动启动`、`Strata用后卸载`。
-- 使用 Strata 前会清空 ComfyUI 已加载模型/显存，并通过便携版 `core\Launcher.ps1` 启动/加载服务（`http://127.0.0.1:8095`），用后按需 `/unload`。**该便携后端为 Windows 专用**；Ubuntu/Linux 用上面的 `ACE 提示词合成器（Ubuntu）` 的 `Qwen4 Strata（LMR 启动）` 后端，无需 PowerShell。
+- 使用 Strata 前会清空 ComfyUI 已加载模型/显存，并通过便携版 `core\Launcher.ps1` 启动/加载服务（`http://127.0.0.1:8095`），用后按需 `/unload`。**该便携后端为 Windows 专用**；Ubuntu/Linux 用上面的 `ACE 提示词合成器（Ubuntu）` 或 `YuE2 提示词合成器（Ubuntu）` 的 `Qwen4 Strata（LMR 启动）` 后端，无需 PowerShell。
 - 更新时把 `strata_runtime.py`、`qwen4_nodes.py`、`nodes.py`、`__init__.py` 复制到 ComfyUI 实例并重启；`__init__.py` 已合并本扩展原有节点与 Qwen4 节点。
 - 验证：离线 `python -m py_compile strata_runtime.py qwen4_nodes.py nodes.py __init__.py`；在线可在画布中试跑节点（输出接 PreviewAny / SaveText）。

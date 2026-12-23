@@ -1,8 +1,8 @@
 # YuE2 提示词合成器（yue2-prompt-composer）
 
-一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；**ACE 提示词合成器（Windows）** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；同时注册 **ACE 提示词合成器（Ubuntu）**（Ubuntu 本机版，所有平台均注册；Linux 原生适用，Windows 下可使用内嵌后端或配置 LMR 目录后使用 LMR 后端），复用同一套提示词/校验逻辑，但引擎改走本机可用的三种后端；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。四者复用同一套运行时、互不覆盖，可同时放在画布上。
+一个 ComfyUI 自定义节点包：原有 **YuE2 提示词合成器** 输入一句歌曲思路，调用本地 GGUF 大模型（llama.cpp）生成 YuE2 的 **style（英文）** 与 **lyrics（中/英可选）**；由其拷贝出的 **YuE2 提示词合成器（Ubuntu）** 与 **YuE2 提示词合成器（Windows）** 保持业务提示词、输出键（`音乐描述`/`歌词`/`时长`）与校验规则完全不变，仅把「LLM 引擎及模型选择」分别对齐 **ACE 提示词合成器（Ubuntu）** 与 **ACE 提示词合成器（Windows）**（见第十三节）；**ACE 提示词合成器（Windows）** 生成 ACE Music V1 Flash 的 **Caption / Lyrics / 时长**；同时注册 **ACE 提示词合成器（Ubuntu）**（Ubuntu 本机版，所有平台均注册；Linux 原生适用，Windows 下可使用内嵌后端或配置 LMR 目录后使用 LMR 后端），复用同一套提示词/校验逻辑，但引擎改走本机可用的三种后端；**ACE翻唱：MP3转ABC与plan** 用 SheetSage2 把参考歌曲转成 ACE 翻唱所需的 `abc` 与 `plan`。这些节点复用同一套运行时、互不覆盖，可同时放在画布上。
 
-> **平台标识**：**ACE 提示词合成器（Windows）**（节点显示名原样）依赖 Windows 下的 `llama-server.exe`、`llama_server_config.json` 中的 Windows 路径、`model_paths.json` 中的 Windows 模型目录，以及 Qwen4 Strata 便携版的 PowerShell 启动器；**Ubuntu / Linux 下请使用 `ACE 提示词合成器（Ubuntu）`**（内部节点类型 ID `AceMusicPromptComposerUbuntu`），它不会注册 Windows 节点所依赖的 PowerShell/Portable 路径。该 Ubuntu 节点现在会在 **Windows 与 Linux 上均注册**；Linux 原生使用三种本机后端，Windows 下可直接使用 `ComfyUI 内嵌（llama-cpp-python）` 后端（LMR 两个后端需把 `LMR项目目录` 指向本机 local-models-router 目录）。原有 Windows 节点行为不变。`llama_server_config.json` 与 `model_paths.json` 是**按机器/平台各自维护的本地配置**：Windows 保留 `D:\Ai\llamacpp\llama-server.exe` 等路径，Ubuntu 把 `llama_server_path` 留空（走内嵌或本机 LMR 后端）。已保存工作流不受节点显示名影响。
+> **平台标识**：**ACE 提示词合成器（Windows）** 与 **YuE2 提示词合成器（Windows）**（节点显示名原样）依赖 Windows 下的 `llama-server.exe`、`llama_server_config.json` 中的 Windows 路径、`model_paths.json` 中的 Windows 模型目录，以及 Qwen4 Strata 便携版的 PowerShell 启动器；**Ubuntu / Linux 下请使用 `ACE 提示词合成器（Ubuntu）`**（内部节点类型 ID `AceMusicPromptComposerUbuntu`）与 **`YuE2 提示词合成器（Ubuntu）`**（内部节点类型 ID `YuE2PromptComposerUbuntu`），它们不会注册 Windows 节点所依赖的 PowerShell/Portable 路径。这些 Ubuntu 节点现在会在 **Windows 与 Linux 上均注册**；Linux 原生使用三种本机后端，Windows 下可直接使用 `ComfyUI 内嵌（llama-cpp-python）` 后端（LMR 两个后端需把 `LMR项目目录` 指向本机 local-models-router 目录）。原有 Windows 节点行为不变。`llama_server_config.json` 与 `model_paths.json` 是**按机器/平台各自维护的本地配置**：Windows 保留 `D:\Ai\llamacpp\llama-server.exe` 等路径，Ubuntu 把 `llama_server_path` 留空（走内嵌或本机 LMR 后端）。已保存工作流不受节点显示名影响。
 
 本项目是 [ComfyUI-zjc-tools](https://github.com/zjc99999/ComfyUI-zjc-tools) 自研工具集的一部分，作为**顶层文件夹** `yue2-prompt-composer/` 存放。
 
@@ -36,7 +36,14 @@ D:\Ai\ComfyUI_windows_portable-old\ComfyUI\custom_nodes\yue2-prompt-composer\
 /home/zhan/ComfyUI-Scenes/via/custom_nodes/yue2-prompt-composer/
 ```
 
-也可 `git clone` 工具集仓库后把该子目录复制/软链接过去。无额外 Python 依赖：llama.cpp 运行时三选一（见第四节）；Ubuntu 下还有本机 LMR 后端可选（见第十二节）。
+也可 `git clone` 工具集仓库后把该子目录复制/软链接过去。无额外 Python 依赖：llama.cpp 运行时三选一（见第四节）；Ubuntu 下还有本机 LMR 后端可选（见第十二节、第十三节）。
+
+**四处同步位置**（代码/文档保持一致，本机配置各自维护）：
+
+1. GitHub 主仓库：[ComfyUI-zjc-tools](https://github.com/zjc99999/ComfyUI-zjc-tools) 的 `yue2-prompt-composer/` 子目录（`main` 分支）
+2. 项目源码目录：`/run/media/zhan/d/Projects/dsh/yue2/yue2-prompt-composer/`
+3. Windows ComfyUI-video 实例：`/run/media/zhan/d/Ai/00-ComfyUI-Instance/ComfyUI-video/ComfyUI/custom_nodes/yue2-prompt-composer/`
+4. Ubuntu ComfyUI-via 实例：`/home/zhan/ComfyUI-Scenes/via/custom_nodes/yue2-prompt-composer/`
 
 > **本机配置不要跨机覆盖**：`llama_server_config.json` / `model_paths.json` 是每台机器各自的配置。Windows 用 `D:\Ai\llamacpp\llama-server.exe` 等路径；Ubuntu 下把 `llama_server_path` 留空、`library_dirs` 置空数组（Ubuntu 版节点走内嵌或 LMR，不读这些路径）。同步代码时**不要**把 Windows 配置覆盖到 Ubuntu 实例，反之亦然。
 
@@ -434,7 +441,25 @@ python3 _ace_lrc_test.py
 
 ---
 
-## 十三、更新说明
+## 十三、YuE2 提示词合成器（Ubuntu / Windows）
+
+由 `yue2_platform_nodes.py` 从原 **YuE2 提示词合成器**（`YuE2PromptComposer`）拷贝出两份，注册在 `yue2 tools` 分类，输出仍为 `音乐描述` / `歌词` / `时长`。两份节点的业务提示词、参考图注入、重试与 `composer.parse_and_validate()` 校验规则与原节点完全一致（Windows 版直接继承 `YuE2PromptComposer.compose`），**只替换「LLM 引擎及模型选择」部分**：
+
+| 节点显示名 | 类型 ID | LLM 引擎及模型选择对齐 |
+| --- | --- | --- |
+| `YuE2 提示词合成器（Ubuntu）` | `YuE2PromptComposerUbuntu` | `ACE 提示词合成器（Ubuntu）`：内嵌 / `外部 llama.cpp（LMR 启动）` / `Qwen4 Strata（LMR 启动）`，含 `LMR项目目录`、`LMR外部模型`、`LMR_Strata路由`、`LMR自动启动`、`LMR用后释放`、`自定义LMR外部模型ID`、`自定义LMR_Strata路由ID` |
+| `YuE2 提示词合成器（Windows）` | `YuE2PromptComposerWindows` | `ACE 提示词合成器（Windows）`：内嵌 / `外部 llama.cpp（llama-server.exe）` / `Qwen4 Strata（本机便携版）`，含 `Strata工具包目录`、`Strata模型`、`Strata启动档位`、`Strata自动启动`、`Strata用后卸载` |
+
+- 两个节点在 Windows 与 Linux 均注册；按所在平台选用对应变体即可（原 `YuE2 提示词合成器` 保持不变，旧工作流不受影响）。
+- Ubuntu 变体的内嵌后端调用 `YuE2PromptComposer._acquire` 时**不传 `ACE_MODEL_ALIAS`**，仍使用 YuE2 的 `{"style","lyrics"}` GBNF grammar，不会误用 ACE 的 `{"Caption","Lyrics"}` grammar。
+- 两个外部 LMR 后端支持 `LMR用后释放`，内嵌后端沿用 `release_resources()`，其它显存释放策略与 ACE Ubuntu 节点一致。
+- 验证：`python3 -m py_compile __init__.py yue2_platform_nodes.py`，并检查 `NODE_CLASS_MAPPINGS` 中上述两个类型 ID 与对应 `INPUT_TYPES()`。
+
+## 十四、更新说明
+
+### 2026-12-23（YuE2 Ubuntu / Windows 变体与四处同步）
+- 新增 `yue2_platform_nodes.py`：**YuE2 提示词合成器（Ubuntu）**（`YuE2PromptComposerUbuntu`）与 **YuE2 提示词合成器（Windows）**（`YuE2PromptComposerWindows`），业务提示词与输出键不变；LLM 引擎及模型选择分别对齐 `AceMusicPromptComposerUbuntu` 与 `AceMusicPromptComposer`，在 `__init__.py` 注册。
+- 四处代码/文档同步：GitHub `ComfyUI-zjc-tools/yue2-prompt-composer/`、项目目录 `/run/media/zhan/d/Projects/dsh/yue2/yue2-prompt-composer/`、Ubuntu via 实例、Windows ComfyUI-video 实例；同步跳过按机器维护的 `llama_server_config.json` / `model_paths.json` 与日志。
 
 ### 2026-12-22（ACE ABC `@time` 核心补丁说明）
 - 文档补充 SheetSage2 `% @time:` 时间轴差异：官方 0.49.x 默认只输出 `% label`，Ubuntu 的精确时间是本地核心补丁（不是官方更新）；Windows 实例已应用同补丁并备份为 `sheetsage2_abc.py.bak-20261222`，其它实例需各自应用；节点保留无补丁时的估算回退。详见 README 第九节与 INSTALL。
